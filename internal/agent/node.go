@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/goilza121/AI-remote/internal/auth"
 	"github.com/goilza121/AI-remote/internal/capture"
+	"github.com/goilza121/AI-remote/internal/crypto"
 	"github.com/goilza121/AI-remote/internal/discovery"
 	"github.com/goilza121/AI-remote/internal/files"
 	"github.com/goilza121/AI-remote/internal/input"
@@ -30,21 +32,53 @@ import (
 
 const binaryFrameMagic byte = 0xA1
 
-var wsUpgrader = websocket.Upgrader{
+// Host socket accepts incoming peers over LAN/WAN (authenticated via E2EE + PIN + Brute-Force Limiter)
+var hostWSUpgrader = websocket.Upgrader{
 	ReadBufferSize:  64 * 1024,
 	WriteBufferSize: 64 * 1024,
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
+// Local Controller UI socket strictly enforces localhost origin + loopback IP to defeat Cross-Site WebSocket Hijacking
+var localUIWSUpgrader = websocket.Upgrader{
+	ReadBufferSize:  64 * 1024,
+	WriteBufferSize: 64 * 1024,
+	CheckOrigin: func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		h := u.Hostname()
+		return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	},
+}
+
 // ActiveSession summarizes a currently connected controller viewing/controlling this machine.
 type ActiveSession struct {
-	SessionID      string `json:"session_id"`
-	ControllerID   string `json:"controller_id"`
-	ControllerName string `json:"controller_name"`
-	RemoteAddr     string `json:"remote_addr"`
-	Transport      string `json:"transport"` // "lan" or "wan-relay"
-	ConnectedAt    int64  `json:"connected_at"`
-	disconnectFn   func()
+	SessionID       string `json:"session_id"`
+	ControllerID    string `json:"controller_id"`
+	ControllerName  string `json:"controller_name"`
+	RemoteAddr      string `json:"remote_addr"`
+	Transport       string `json:"transport"` // "lan" or "wan-relay"
+	E2EEFingerprint string `json:"e2ee_fingerprint"`
+	ConnectedAt     int64  `json:"connected_at"`
+	disconnectFn    func()
+}
+
+// PendingApproval represents an incoming connection waiting for the local operator to click Accept or Reject.
+type PendingApproval struct {
+	RequestID       string    `json:"request_id"`
+	ControllerID    string    `json:"controller_id"`
+	ControllerName  string    `json:"controller_name"`
+	RemoteAddr      string    `json:"remote_addr"`
+	Transport       string    `json:"transport"`
+	E2EEFingerprint string    `json:"e2ee_fingerprint"`
+	ExpiresAt       int64     `json:"expires_at"`
+	decisionCh      chan bool
 }
 
 // Node is the unified Host + Controller runtime running on each device.
@@ -63,6 +97,9 @@ type Node struct {
 
 	sessionsMu sync.RWMutex
 	sessions   map[string]*ActiveSession
+
+	approvalsMu sync.RWMutex
+	approvals   map[string]*PendingApproval
 }
 
 // NewNode constructs a unified AI-remote Node.
@@ -80,9 +117,10 @@ func NewNode(authMgr *auth.Manager, port int, discoveryPort int, forceVirtual bo
 		embeddedRelay: relay.NewServer(),
 		captureEng:    capEng,
 		inputInj:      inj,
-		updateSvc:     updater.NewService(updater.BuildMeta{Version: "0.1.0-beta", Commit: "dev", Repo: updater.DefaultRepo}),
+		updateSvc:     updater.NewService(updater.BuildMeta{Version: "0.2.0", Commit: "dev", Repo: updater.DefaultRepo}),
 		listenPort:    port,
 		sessions:      make(map[string]*ActiveSession),
+		approvals:     make(map[string]*PendingApproval),
 	}
 }
 
@@ -90,6 +128,57 @@ func NewNode(authMgr *auth.Manager, port int, discoveryPort int, forceVirtual bo
 func (n *Node) SetUpdater(svc *updater.Service) {
 	if svc != nil {
 		n.updateSvc = svc
+	}
+}
+
+// ProtectLocalUI wraps the static UI handler so ONLY the local machine user (127.0.0.1 / ::1) can open the control panel,
+// and sets an HttpOnly SameSite=Strict CSRF cookie. Anyone on the LAN trying to open http://<LAN-IP>:7080 is blocked with 403!
+func (n *Node) ProtectLocalUI(uiHandler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.IsLoopbackRequest(r) {
+			http.Error(w, "403 Forbidden: AI-Remote Control Panel is restricted to localhost (127.0.0.1) for security.", http.StatusForbidden)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     "ai_remote_csrf",
+			Value:    n.authMgr.LocalUIToken(),
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		uiHandler.ServeHTTP(w, r)
+	})
+}
+
+// guardLocalAPI enforces that /api/* endpoints are ONLY callable from localhost (127.0.0.1 / ::1)
+// and that mutating POST requests carry either the HttpOnly SameSite=Strict cookie or matching X-CSRF-Token header.
+func (n *Node) guardLocalAPI(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !auth.IsLoopbackRequest(r) {
+			http.Error(w, "403 Forbidden: Local API restricted to 127.0.0.1", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost {
+			expected := []byte(n.authMgr.LocalUIToken())
+			valid := false
+			if c, err := r.Cookie("ai_remote_csrf"); err == nil {
+				if subtle.ConstantTimeCompare([]byte(c.Value), expected) == 1 {
+					valid = true
+				}
+			}
+			if hdr := r.Header.Get("X-CSRF-Token"); !valid && hdr != "" {
+				if subtle.ConstantTimeCompare([]byte(hdr), expected) == 1 {
+					valid = true
+				}
+			}
+			if !valid {
+				http.Error(w, "403 Forbidden: Invalid CSRF session token", http.StatusForbidden)
+				return
+			}
+		}
+		next(w, r)
 	}
 }
 
@@ -170,7 +259,6 @@ func (n *Node) runSingleRelayRegistration(ctx context.Context, wsBase string, re
 		return
 	}
 
-	// Heartbeat goroutine
 	doneCh := make(chan struct{})
 	defer close(doneCh)
 	go func() {
@@ -226,45 +314,64 @@ func (n *Node) openOutboundRelayTunnel(wsBase string, token string) {
 	n.serveHostSession(conn, "WAN-Relay", "wan-relay")
 }
 
-// RegisterRoutes attaches Host session socket, Embedded Relay Server, and Unified Controller UI API endpoints.
+// RegisterRoutes attaches Host session socket (E2EE), Embedded Relay Server, and Loopback-Protected UI API endpoints.
 func (n *Node) RegisterRoutes(mux *http.ServeMux) {
-	// Embedded Relay server routes so any instance can also serve as a self-hosted Relay hub!
+	// Embedded Relay server routes (blind encrypted byte-forwarding)
 	n.embeddedRelay.RegisterRoutes(mux)
 
-	// Direct LAN / IP Host endpoint
+	// Public LAN / Direct IP Host endpoint (protected by mandatory X25519+AES-256-GCM E2EE + PIN + Brute-Force Limiter)
 	mux.HandleFunc("/ws/host", func(w http.ResponseWriter, r *http.Request) {
-		conn, err := wsUpgrader.Upgrade(w, r, nil)
+		if locked, _ := n.authMgr.CheckBruteForceLock(r.RemoteAddr); locked {
+			http.Error(w, "429 Too Many Failed PIN Attempts", http.StatusTooManyRequests)
+			return
+		}
+		conn, err := hostWSUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
 		n.serveHostSession(conn, r.RemoteAddr, "lan")
 	})
 
-	// Local Controller proxy socket: resolves target ID via LAN first, Direct IP:Port second, or WAN Relay third!
-	mux.HandleFunc("/ws/controller", n.handleLocalControllerProxy)
+	// Local Controller proxy socket: strictly localhost-only!
+	mux.HandleFunc("/ws/controller", func(w http.ResponseWriter, r *http.Request) {
+		if !auth.IsLoopbackRequest(r) {
+			http.Error(w, "403 Forbidden: Controller proxy restricted to 127.0.0.1", http.StatusForbidden)
+			return
+		}
+		n.handleLocalControllerProxy(w, r)
+	})
 
-	// REST APIs for the unified local UI
-	mux.HandleFunc("/api/status", n.handleAPIStatus)
-	mux.HandleFunc("/api/peers", n.handleAPIPeers)
-	mux.HandleFunc("/api/pin/rotate", n.handleAPIRotatePIN)
-	mux.HandleFunc("/api/settings", n.handleAPISettings)
-	mux.HandleFunc("/api/password", n.handleAPIPassword)
-	mux.HandleFunc("/api/sessions/kick", n.handleAPIKickSession)
-	mux.HandleFunc("/api/preview.jpg", n.handleAPILocalPreview)
-	mux.HandleFunc("/api/update/check", n.handleAPIUpdateCheck)
-	mux.HandleFunc("/api/update/apply", n.handleAPIUpdateApply)
+	// Local REST APIs strictly locked to 127.0.0.1 + CSRF Token
+	mux.HandleFunc("/api/status", n.guardLocalAPI(n.handleAPIStatus))
+	mux.HandleFunc("/api/peers", n.guardLocalAPI(n.handleAPIPeers))
+	mux.HandleFunc("/api/pin/rotate", n.guardLocalAPI(n.handleAPIRotatePIN))
+	mux.HandleFunc("/api/settings", n.guardLocalAPI(n.handleAPISettings))
+	mux.HandleFunc("/api/password", n.guardLocalAPI(n.handleAPIPassword))
+	mux.HandleFunc("/api/sessions/kick", n.guardLocalAPI(n.handleAPIKickSession))
+	mux.HandleFunc("/api/approvals/respond", n.guardLocalAPI(n.handleAPIApprovalRespond))
+	mux.HandleFunc("/api/preview.jpg", n.guardLocalAPI(n.handleAPILocalPreview))
+	mux.HandleFunc("/api/update/check", n.guardLocalAPI(n.handleAPIUpdateCheck))
+	mux.HandleFunc("/api/update/apply", n.guardLocalAPI(n.handleAPIUpdateApply))
 }
 
-// serveHostSession authenticates an incoming controller WebSocket and streams desktop frames + processes remote input/files/terminal.
-func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transport string) {
-	defer conn.Close()
+// serveHostSession performs X25519+AES-256-GCM E2EE handshake first, verifies PIN with brute-force lockout,
+// optionally awaits interactive Host Approval, and streams encrypted frames + input/files/terminal.
+func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, transport string) {
+	defer rawConn.Close()
 
-	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	_, msgData, err := conn.ReadMessage()
+	// Step 1: Establish mandatory End-to-End Encrypted tunnel BEFORE any PIN or metadata is sent!
+	secConn, err := crypto.HandshakeHost(rawConn)
 	if err != nil {
 		return
 	}
-	_ = conn.SetReadDeadline(time.Time{})
+	defer secConn.Close()
+
+	_ = secConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_, msgData, err := secConn.ReadMessage()
+	if err != nil {
+		return
+	}
+	_ = secConn.SetReadDeadline(time.Time{})
 
 	var env protocol.Envelope
 	if err := json.Unmarshal(msgData, &env); err != nil || env.Type != protocol.MsgAuthRequest {
@@ -277,35 +384,98 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 		return
 	}
 
-	var writeMu sync.Mutex
 	sendEnvelope := func(t protocol.MessageType, payload any) error {
 		b, err := json.Marshal(protocol.NewEnvelope(t, payload))
 		if err != nil {
 			return err
 		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return conn.WriteMessage(websocket.TextMessage, b)
+		return secConn.WriteMessage(websocket.TextMessage, b)
 	}
 
-	if !n.authMgr.VerifySecret(authReq.PIN) {
+	actorKey := remoteAddr
+	if transport == "wan-relay" && authReq.ControllerID != "" {
+		actorKey = "wan:" + auth.CleanID(authReq.ControllerID)
+	}
+
+	okSecret, usedPermPass, lockSecs := n.authMgr.VerifySecretWithRateLimit(actorKey, authReq.PIN)
+	if !okSecret {
+		reason := "รหัส PIN หรือรหัสผ่านไม่ถูกต้อง"
+		status := "rejected"
+		if lockSecs > 0 {
+			status = "blocked"
+			reason = fmt.Sprintf("ใส่รหัสผิดเกินกำหนด ระบบล็อกการเชื่อมต่อชั่วคราว (%d วินาที)", lockSecs)
+		}
 		n.authMgr.RecordAudit(auth.AuditRecord{
 			Direction:  "incoming",
 			PeerID:     authReq.ControllerID,
 			PeerName:   authReq.ControllerName,
 			RemoteAddr: remoteAddr,
-			Status:     "rejected",
-			Detail:     "Invalid PIN / Password",
+			Status:     status,
+			Detail:     reason,
 		})
 		_ = sendEnvelope(protocol.MsgAuthResponse, protocol.AuthResponse{
 			Accepted: false,
-			Reason:   "รหัส PIN หรือรหัสผ่านไม่ถูกต้อง",
+			Reason:   reason,
 		})
 		return
 	}
 
-	sessionID := newSessionID()
 	cfg := n.authMgr.GetConfig()
+
+	// Step 2: Interactive Host Approval check (skipped only if logging in via Permanent Unattended Password or self-test loopback)
+	isSelfLoopback := auth.CleanID(authReq.ControllerID) == auth.CleanID(cfg.DeviceID)
+	if cfg.RequireApproval && !usedPermPass && !isSelfLoopback {
+		reqID := newSessionID()
+		pending := &PendingApproval{
+			RequestID:       reqID,
+			ControllerID:    authReq.ControllerID,
+			ControllerName:  authReq.ControllerName,
+			RemoteAddr:      remoteAddr,
+			Transport:       transport,
+			E2EEFingerprint: secConn.Fingerprint(),
+			ExpiresAt:       time.Now().Add(45 * time.Second).UnixMilli(),
+			decisionCh:      make(chan bool, 1),
+		}
+
+		n.approvalsMu.Lock()
+		n.approvals[reqID] = pending
+		n.approvalsMu.Unlock()
+
+		_ = sendEnvelope(protocol.MsgAuthPending, map[string]any{
+			"message":          "รอเจ้าของเครื่องปลายทางกดปุ่ม 'อนุญาต (Accept)'...",
+			"e2ee_fingerprint": secConn.Fingerprint(),
+		})
+
+		approved := false
+		select {
+		case decision := <-pending.decisionCh:
+			approved = decision
+		case <-time.After(45 * time.Second):
+			approved = false
+		}
+
+		n.approvalsMu.Lock()
+		delete(n.approvals, reqID)
+		n.approvalsMu.Unlock()
+
+		if !approved {
+			n.authMgr.RecordAudit(auth.AuditRecord{
+				Direction:  "incoming",
+				PeerID:     authReq.ControllerID,
+				PeerName:   authReq.ControllerName,
+				RemoteAddr: remoteAddr,
+				Status:     "rejected",
+				Detail:     "Host operator declined or timed out approval",
+			})
+			_ = sendEnvelope(protocol.MsgAuthResponse, protocol.AuthResponse{
+				Accepted: false,
+				Reason:   "เจ้าของเครื่องปลายทางปฏิเสธคำขอเชื่อมต่อ หรือหมดเวลารอยืนยัน",
+			})
+			return
+		}
+	}
+
+	sessionID := newSessionID()
 	displays, capMode := n.captureEng.Displays()
 	hostInfo := protocol.HostStatus{
 		DeviceID:    auth.CleanID(cfg.DeviceID),
@@ -319,10 +489,12 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 	}
 
 	err = sendEnvelope(protocol.MsgAuthResponse, protocol.AuthResponse{
-		Accepted:    true,
-		SessionID:   sessionID,
-		Host:        hostInfo,
-		Permissions: cfg.Permissions,
+		Accepted:        true,
+		SessionID:       sessionID,
+		Host:            hostInfo,
+		Permissions:     cfg.Permissions,
+		Encrypted:       true,
+		E2EEFingerprint: secConn.Fingerprint(),
 	})
 	if err != nil {
 		return
@@ -332,15 +504,16 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 	defer cancelSess()
 
 	active := &ActiveSession{
-		SessionID:      sessionID,
-		ControllerID:   authReq.ControllerID,
-		ControllerName: authReq.ControllerName,
-		RemoteAddr:     remoteAddr,
-		Transport:      transport,
-		ConnectedAt:    time.Now().UnixMilli(),
+		SessionID:       sessionID,
+		ControllerID:    authReq.ControllerID,
+		ControllerName:  authReq.ControllerName,
+		RemoteAddr:      remoteAddr,
+		Transport:       transport,
+		E2EEFingerprint: secConn.Fingerprint(),
+		ConnectedAt:     time.Now().UnixMilli(),
 		disconnectFn: func() {
 			cancelSess()
-			_ = conn.Close()
+			_ = secConn.Close()
 		},
 	}
 
@@ -354,13 +527,19 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 		PeerName:   authReq.ControllerName,
 		RemoteAddr: remoteAddr,
 		Status:     "connected",
-		Detail:     "Transport: " + transport,
+		Detail:     fmt.Sprintf("E2EE [%s] via %s", secConn.Fingerprint(), transport),
 	})
 
 	defer func() {
 		n.sessionsMu.Lock()
 		delete(n.sessions, sessionID)
 		n.sessionsMu.Unlock()
+
+		// Optional Auto-Rotate One-Time PIN after a PIN-authenticated session disconnects!
+		if !usedPermPass && n.authMgr.GetConfig().AutoRotatePIN {
+			n.authMgr.RotatePIN()
+		}
+
 		n.authMgr.RecordAudit(auth.AuditRecord{
 			Direction:  "incoming",
 			PeerID:     authReq.ControllerID,
@@ -370,7 +549,6 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 		})
 	}()
 
-	// Stream configuration guarded by mutex
 	var streamCfgMu sync.RWMutex
 	streamCfg := protocol.ScreenConfig{
 		DisplayIndex: 0,
@@ -380,7 +558,7 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 		Paused:       false,
 	}
 
-	// Screen frame streaming goroutine (sends compact binary JPEG frames: [0xA1][width:u16][height:u16][ts_ms:u64][jpeg...])
+	// Encrypted binary JPEG screen streaming loop
 	go func() {
 		for {
 			select {
@@ -412,10 +590,7 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 					binary.BigEndian.PutUint64(header[5:13], uint64(time.Now().UnixMilli()))
 					copy(header[13:], jpg)
 
-					writeMu.Lock()
-					wErr := conn.WriteMessage(websocket.BinaryMessage, header)
-					writeMu.Unlock()
-					if wErr != nil {
+					if wErr := secConn.WriteMessage(websocket.BinaryMessage, header); wErr != nil {
 						cancelSess()
 						return
 					}
@@ -430,9 +605,8 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 		}
 	}()
 
-	// Control message receive loop
 	for {
-		_, data, err := conn.ReadMessage()
+		_, data, err := secConn.ReadMessage()
 		if err != nil {
 			return
 		}
@@ -567,16 +741,13 @@ func (n *Node) serveHostSession(conn *websocket.Conn, remoteAddr string, transpo
 	}
 }
 
-// handleLocalControllerProxy connects the local UI Controller to any remote Host seamlessly:
-// 1. Direct IP / Hostname (e.g. "192.168.1.25:7080" or "localhost:7081")
-// 2. Discovered LAN Peer by 9-digit Device ID (ultra-low latency local socket)
-// 3. Self-loopback test if connecting to own 9-digit Device ID
-// 4. WAN Relay Server fallback by 9-digit Device ID (cross-network NAT traversal)
+// handleLocalControllerProxy runs strictly on 127.0.0.1 for the local user's UI, performing the X25519+AES-256-GCM E2EE
+// handshake end-to-end with the remote Host (whether over LAN Direct or WAN Relay) so all network packets are encrypted!
 func (n *Node) handleLocalControllerProxy(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	modeHint := strings.TrimSpace(r.URL.Query().Get("mode")) // "auto", "lan", "wan"
 
-	uiConn, err := wsUpgrader.Upgrade(w, r, nil)
+	uiConn, err := localUIWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -604,7 +775,6 @@ func (n *Node) handleLocalControllerProxy(w http.ResponseWriter, r *http.Request
 	dialer := websocket.Dialer{HandshakeTimeout: 8 * time.Second}
 	remoteConn, _, err := dialer.Dial(remoteWSURL, nil)
 	if err != nil {
-		// If auto LAN dial failed and we have a Relay URL + 9-digit ID, automatically fall back to WAN Relay!
 		cleanID := auth.CleanID(target)
 		relayURL := strings.TrimSpace(n.authMgr.GetConfig().RelayURL)
 		if modeHint != "wan" && len(cleanID) == 9 && relayURL != "" {
@@ -618,23 +788,45 @@ func (n *Node) handleLocalControllerProxy(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Buffer initial auth_request from local UI while performing X25519 E2EE handshake with the remote Host
+	_ = uiConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	firstMT, firstMsg, firstErr := uiConn.ReadMessage()
+	_ = uiConn.SetReadDeadline(time.Time{})
+	if firstErr != nil {
+		_ = remoteConn.Close()
+		_ = uiConn.Close()
+		return
+	}
+
+	secRemote, err := crypto.HandshakeController(remoteConn)
+	if err != nil {
+		_ = remoteConn.Close()
+		sendErr(err.Error())
+		return
+	}
+
+	if err := secRemote.WriteMessage(firstMT, firstMsg); err != nil {
+		_ = secRemote.Close()
+		sendErr("ส่งข้อมูลยืนยันตัวตนแบบเข้ารหัสไม่สำเร็จ: " + err.Error())
+		return
+	}
+
 	n.authMgr.RecordAudit(auth.AuditRecord{
 		Direction:  "outgoing",
 		PeerID:     target,
 		PeerName:   target,
 		RemoteAddr: remoteWSURL,
 		Status:     "connected",
-		Detail:     "Route: " + routeLabel,
+		Detail:     fmt.Sprintf("E2EE [%s] via %s", secRemote.Fingerprint(), routeLabel),
 	})
 
-	bridgeConns(uiConn, remoteConn)
+	bridgeLocalUIToEncryptedRemote(uiConn, secRemote)
 }
 
 func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL string, route string, err error) {
 	cfg := n.authMgr.GetConfig()
 	cleanID := auth.CleanID(target)
 
-	// Explicit IP/hostname (contains '.', ':', or 'localhost')
 	if strings.Contains(target, ".") || strings.Contains(target, ":") || strings.HasPrefix(target, "localhost") {
 		hostPort := target
 		if !strings.Contains(hostPort, ":") {
@@ -647,7 +839,6 @@ func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL str
 		return "", "", fmt.Errorf("รูปแบบรหัสเครื่องไม่ถูกต้อง (ต้องเป็นตัวเลข 9 หลัก หรือ IP:Port)")
 	}
 
-	// Force WAN Relay mode if explicitly selected
 	if modeHint == "wan" {
 		if cfg.RelayURL == "" {
 			return "", "", fmt.Errorf("ยังไม่ได้ตั้งค่า WAN Relay Server URL")
@@ -655,18 +846,15 @@ func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL str
 		return strings.TrimRight(toWebSocketURL(cfg.RelayURL), "/") + "/relay/connect?target_id=" + cleanID, "WAN Relay", nil
 	}
 
-	// Self loopback test support
 	if cleanID == auth.CleanID(cfg.DeviceID) {
 		return fmt.Sprintf("ws://127.0.0.1:%d/ws/host", n.listenPort), "Local Loopback", nil
 	}
 
-	// 1. Check LAN Discovery cache first
 	if peer, ok := n.lanDiscovery.Lookup(cleanID); ok && peer.Address != "" && peer.Port > 0 {
 		addr := fmt.Sprintf("%s:%d", peer.Address, peer.Port)
 		return "ws://" + addr + "/ws/host", "LAN Direct (" + addr + ")", nil
 	}
 
-	// 2. Fallback to WAN Relay Server
 	if cfg.RelayURL != "" {
 		return strings.TrimRight(toWebSocketURL(cfg.RelayURL), "/") + "/relay/connect?target_id=" + cleanID, "WAN Relay", nil
 	}
@@ -674,46 +862,43 @@ func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL str
 	return "", "", fmt.Errorf("ไม่พบเครื่อง %s ในวง LAN และยังไม่ได้เชื่อมต่อ WAN Relay Server", auth.FormatID(cleanID))
 }
 
-func bridgeConns(a, b *websocket.Conn) {
+func bridgeLocalUIToEncryptedRemote(uiConn *websocket.Conn, secRemote *crypto.SecureConn) {
 	var once sync.Once
 	closeAll := func() {
 		once.Do(func() {
-			_ = a.Close()
-			_ = b.Close()
+			_ = uiConn.Close()
+			_ = secRemote.Close()
 		})
 	}
-	copyPump := func(src, dst *websocket.Conn) {
+
+	// Local UI -> Encrypted Remote Host
+	go func() {
 		defer closeAll()
 		for {
-			mt, msg, err := src.ReadMessage()
+			mt, msg, err := uiConn.ReadMessage()
 			if err != nil {
 				return
 			}
-			// Translate relay_error envelope into auth_response rejection so UI handles it cleanly
-			if mt == websocket.TextMessage {
-				var env protocol.Envelope
-				if json.Unmarshal(msg, &env) == nil && env.Type == protocol.MsgRelayError {
-					rawP, _ := json.Marshal(env.Payload)
-					var re struct {
-						Error string `json:"error"`
-					}
-					_ = json.Unmarshal(rawP, &re)
-					msg, _ = json.Marshal(protocol.NewEnvelope(protocol.MsgAuthResponse, protocol.AuthResponse{
-						Accepted: false,
-						Reason:   re.Error,
-					}))
-				}
-			}
-			if err := dst.WriteMessage(mt, msg); err != nil {
+			if err := secRemote.WriteMessage(mt, msg); err != nil {
 				return
 			}
 		}
+	}()
+
+	// Encrypted Remote Host -> Local UI
+	defer closeAll()
+	for {
+		mt, msg, err := secRemote.ReadMessage()
+		if err != nil {
+			return
+		}
+		if err := uiConn.WriteMessage(mt, msg); err != nil {
+			return
+		}
 	}
-	go copyPump(a, b)
-	copyPump(b, a)
 }
 
-// REST API Handlers for Unified Application UI
+// REST API Handlers for Unified Application UI (Strictly Loopback 127.0.0.1 Protected)
 
 func (n *Node) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := n.authMgr.GetConfig()
@@ -726,28 +911,65 @@ func (n *Node) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	n.sessionsMu.RUnlock()
 
+	n.approvalsMu.RLock()
+	pendingList := make([]*PendingApproval, 0, len(n.approvals))
+	for _, p := range n.approvals {
+		pendingList = append(pendingList, p)
+	}
+	n.approvalsMu.RUnlock()
+
 	meta := n.updateSvc.Meta()
 	writeJSON(w, map[string]any{
-		"version":             meta.Version,
-		"commit":              meta.Commit,
-		"github_repo":         meta.Repo,
-		"device_id":           auth.CleanID(cfg.DeviceID),
-		"formatted_id":        auth.FormatID(cfg.DeviceID),
-		"alias":               cfg.Alias,
-		"session_pin":         cfg.SessionPIN,
-		"has_permanent_pass":  n.authMgr.HasPermanentPassword(),
-		"relay_url":           cfg.RelayURL,
-		"relay_connected":     n.relayOnline.Load(),
-		"permissions":         cfg.Permissions,
-		"os":                  runtime.GOOS,
-		"arch":                runtime.GOARCH,
-		"local_ips":           auth.LocalIPv4Addresses(),
-		"listen_port":         n.listenPort,
-		"displays":            displays,
-		"capture_mode":        capMode,
-		"active_sessions":     activeList,
-		"audit_logs":          n.authMgr.GetAuditLogs(),
+		"version":            meta.Version,
+		"commit":             meta.Commit,
+		"github_repo":        meta.Repo,
+		"e2ee_protocol":      "X25519 + AES-256-GCM",
+		"device_id":          auth.CleanID(cfg.DeviceID),
+		"formatted_id":       auth.FormatID(cfg.DeviceID),
+		"alias":              cfg.Alias,
+		"session_pin":        cfg.SessionPIN,
+		"has_permanent_pass": n.authMgr.HasPermanentPassword(),
+		"require_approval":   cfg.RequireApproval,
+		"auto_rotate_pin":    cfg.AutoRotatePIN,
+		"relay_url":          cfg.RelayURL,
+		"relay_connected":    n.relayOnline.Load(),
+		"permissions":        cfg.Permissions,
+		"os":                 runtime.GOOS,
+		"arch":               runtime.GOARCH,
+		"local_ips":          auth.LocalIPv4Addresses(),
+		"listen_port":        n.listenPort,
+		"displays":           displays,
+		"capture_mode":       capMode,
+		"active_sessions":    activeList,
+		"pending_approvals":  pendingList,
+		"audit_logs":         n.authMgr.GetAuditLogs(),
 	})
+}
+
+func (n *Node) handleAPIApprovalRespond(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		RequestID string `json:"request_id"`
+		Approve   bool   `json:"approve"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	n.approvalsMu.RLock()
+	pending, ok := n.approvals[body.RequestID]
+	n.approvalsMu.RUnlock()
+	if ok {
+		select {
+		case pending.decisionCh <- body.Approve:
+		default:
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (n *Node) handleAPIPeers(w http.ResponseWriter, r *http.Request) {
@@ -755,7 +977,6 @@ func (n *Node) handleAPIPeers(w http.ResponseWriter, r *http.Request) {
 	selfID := auth.CleanID(cfg.DeviceID)
 	merged := make(map[string]protocol.PeerBeacon)
 
-	// Query configured WAN Relay Server for online peers
 	if cfg.RelayURL != "" {
 		httpBase := toHTTPURL(cfg.RelayURL)
 		client := &http.Client{Timeout: 2500 * time.Millisecond}
@@ -777,7 +998,6 @@ func (n *Node) handleAPIPeers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Overlay LAN peers (LAN takes priority when device is reachable on both LAN & WAN)
 	for _, lp := range n.lanDiscovery.Peers() {
 		id := auth.CleanID(lp.DeviceID)
 		if id != "" && id != selfID {
@@ -808,16 +1028,18 @@ func (n *Node) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Alias       string              `json:"alias"`
-		RelayURL    string              `json:"relay_url"`
-		Permissions protocol.PermConfig `json:"permissions"`
+		Alias           string              `json:"alias"`
+		RelayURL        string              `json:"relay_url"`
+		RequireApproval bool                `json:"require_approval"`
+		AutoRotatePIN   bool                `json:"auto_rotate_pin"`
+		Permissions     protocol.PermConfig `json:"permissions"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	prevRelay := n.authMgr.GetConfig().RelayURL
-	if err := n.authMgr.UpdateSettings(body.Alias, body.RelayURL, body.Permissions); err != nil {
+	if err := n.authMgr.UpdateSettings(body.Alias, body.RelayURL, body.Permissions, body.RequireApproval, body.AutoRotatePIN); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

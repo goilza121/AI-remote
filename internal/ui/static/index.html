@@ -256,6 +256,7 @@
           <div class="session-target-meta">
             <span class="live-indicator">LIVE</span>
             <strong id="session-host-title">Remote Host</strong>
+            <span id="session-e2ee-badge" class="e2ee-pill" title="เข้ารหัสต้นทางถึงปลายทาง X25519 + AES-256-GCM">E2EE AES-256</span>
             <span id="session-latency-badge" class="telemetry-pill">-- ms</span>
             <span id="session-fps-badge" class="telemetry-pill">-- FPS</span>
           </div>
@@ -371,6 +372,18 @@
               <small class="field-help">ทุกโปรแกรม AI-Remote มี Relay Server ในตัว สามารถชี้ไปยัง IP เซิร์ฟเวอร์กลางของคุณเพื่อให้เครื่องนอกวง LAN มองเห็นกันด้วยรหัส 9 หลักได้ทันที</small>
             </div>
 
+            <h3>นโยบายความปลอดภัยขั้นสูง (Host Security Policy)</h3>
+            <div class="perm-checks">
+              <label class="check-row">
+                <input id="sec-require-approval" type="checkbox" />
+                <span>บังคับให้เจ้าของเครื่องกดปุ่ม <strong>อนุญาต (Accept)</strong> ทุกครั้งที่มีคนใช้รหัส PIN ขอรีโมทเข้ามา</span>
+              </label>
+              <label class="check-row">
+                <input id="sec-auto-rotate-pin" type="checkbox" />
+                <span>สุ่มรหัส One-Time PIN ใหม่อัตโนมัติทันทีเมื่อจบเซสชันรีโมท (ป้องกันคนเก่ารีโมทซ้ำ)</span>
+              </label>
+            </div>
+
             <h3>สิทธิ์ที่อนุญาตเมื่อมีคนรีโมทเข้ามาเครื่องนี้</h3>
             <div class="perm-checks">
               <label class="check-row">
@@ -475,6 +488,36 @@
         <button id="btn-confirm-apply-update" class="btn btn-primary hidden" type="button">
           อัปเดตและรีสตาร์ทโปรแกรม
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming Remote Connection Approval Modal -->
+  <div id="approval-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approval-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="approval-modal-title">คำขอรีโมทเข้าควบคุมเครื่องนี้</h2>
+      </div>
+      <div class="modal-body">
+        <p class="pane-desc">มีผู้ใช้กรอกรหัส PIN ถูกต้องและกำลังขออนุญาตเข้าควบคุมหน้าจอของคุณ:</p>
+        <div class="host-meta-box">
+          <div class="meta-row">
+            <span class="meta-key">ชื่อเครื่องผู้ขอ</span>
+            <strong id="approval-peer-name">-</strong>
+          </div>
+          <div class="meta-row">
+            <span class="meta-key">รหัสเครื่อง / ช่องทาง</span>
+            <code id="approval-peer-meta">-</code>
+          </div>
+          <div class="meta-row">
+            <span class="meta-key">ลายนิ้วมือเข้ารหัส E2EE</span>
+            <code id="approval-e2ee-fp">-</code>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-approval-reject" class="btn btn-danger" type="button">ปฏิเสธ (Reject)</button>
+        <button id="btn-approval-accept" class="btn btn-primary" type="button">อนุญาตให้รีโมท (Accept)</button>
       </div>
     </div>
   </div>

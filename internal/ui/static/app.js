@@ -101,12 +101,15 @@
       }
 
       renderIncomingSessions(data.active_sessions || []);
+      renderPendingApprovals(data.pending_approvals || []);
       renderAuditLogs(data.audit_logs || []);
 
       // Populate settings form once if unfocused
       if (document.activeElement !== el('setting-alias') && !el('setting-alias').dataset.loaded) {
         el('setting-alias').value = data.alias || '';
         el('setting-relay-url').value = data.relay_url || '';
+        el('sec-require-approval').checked = !!data.require_approval;
+        el('sec-auto-rotate-pin').checked = !!data.auto_rotate_pin;
         if (data.permissions) {
           el('perm-control').checked = !!data.permissions.allow_control;
           el('perm-files').checked = !!data.permissions.allow_files;
@@ -119,6 +122,39 @@
       // ignore transient poll error
     }
   }
+
+  let activeApprovalID = null;
+
+  function renderPendingApprovals(list) {
+    const modal = el('approval-modal');
+    if (!list.length) {
+      activeApprovalID = null;
+      modal.classList.add('hidden');
+      return;
+    }
+    const req = list[0];
+    activeApprovalID = req.request_id;
+    el('approval-peer-name').textContent = req.controller_name || 'Unknown Controller';
+    el('approval-peer-meta').textContent = `${formatDeviceID(req.controller_id)} • ${(req.transport || '').toUpperCase()}`;
+    el('approval-e2ee-fp').textContent = req.e2ee_fingerprint || 'AES-256-GCM';
+    modal.classList.remove('hidden');
+  }
+
+  async function respondApproval(approve) {
+    if (!activeApprovalID) return;
+    const id = activeApprovalID;
+    activeApprovalID = null;
+    el('approval-modal').classList.add('hidden');
+    await fetch('/api/approvals/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: id, approve }),
+    });
+    refreshStatus();
+  }
+
+  el('btn-approval-accept').addEventListener('click', () => respondApproval(true));
+  el('btn-approval-reject').addEventListener('click', () => respondApproval(false));
 
   function renderIncomingSessions(list) {
     el('incoming-count').textContent = String(list.length);
@@ -286,6 +322,8 @@
     const payload = {
       alias: el('setting-alias').value.trim(),
       relay_url: el('setting-relay-url').value.trim(),
+      require_approval: el('sec-require-approval').checked,
+      auto_rotate_pin: el('sec-auto-rotate-pin').checked,
       permissions: {
         allow_control: el('perm-control').checked,
         allow_files: el('perm-files').checked,
@@ -365,7 +403,7 @@
 
     const btn = el('btn-connect-submit');
     btn.disabled = true;
-    btn.textContent = 'กำลังเชื่อมต่อเครื่องปลายทาง...';
+    btn.textContent = 'กำลังเข้ารหัส E2EE และเชื่อมต่อเครื่องปลายทาง...';
 
     ws.addEventListener('open', () => {
       sendWS('auth_request', {
@@ -407,6 +445,14 @@
   function handleControlEnvelope(env) {
     const p = env.payload || {};
     switch (env.type) {
+      case 'auth_pending': {
+        const btn = el('btn-connect-submit');
+        btn.disabled = true;
+        btn.textContent = p.message || 'รอเจ้าของเครื่องปลายทางกดอนุญาต...';
+        showToast('รอเจ้าของเครื่องปลายทางกดปุ่มอนุญาต (Accept)...');
+        break;
+      }
+
       case 'auth_response': {
         const btn = el('btn-connect-submit');
         btn.disabled = false;
@@ -424,6 +470,11 @@
 
         el('nav-btn-session').classList.remove('hidden');
         el('session-host-title').textContent = `${p.host.hostname} (${formatDeviceID(p.host.device_id)})`;
+        if (p.e2ee_fingerprint) {
+          el('session-e2ee-badge').textContent = `E2EE • ${p.e2ee_fingerprint}`;
+        } else {
+          el('session-e2ee-badge').textContent = 'E2EE AES-256';
+        }
         el('session-overlay-msg').classList.remove('hidden');
 
         // Populate monitors
@@ -438,7 +489,7 @@
 
         switchView('session');
         startSessionTelemetry();
-        showToast(`เชื่อมต่อกับ ${p.host.hostname} สำเร็จ`);
+        showToast(`เชื่อมต่อแบบเข้ารหัส E2EE กับ ${p.host.hostname} สำเร็จ`);
         break;
       }
 

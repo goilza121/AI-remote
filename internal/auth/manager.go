@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,33 +21,48 @@ import (
 	"github.com/goilza121/AI-remote/internal/protocol"
 )
 
+const (
+	MaxFailedPINAttempts = 5
+	LockoutDuration      = 5 * time.Minute
+	pbkdfIterations      = 120000
+)
+
 // AuditRecord logs every incoming and outgoing remote session event.
 type AuditRecord struct {
-	Timestamp      int64  `json:"ts"`
-	Direction      string `json:"direction"` // "incoming" or "outgoing"
-	PeerID         string `json:"peer_id"`
-	PeerName       string `json:"peer_name"`
-	RemoteAddr     string `json:"remote_addr"`
-	Status         string `json:"status"` // "connected", "rejected", "disconnected"
-	Detail         string `json:"detail,omitempty"`
+	Timestamp  int64  `json:"ts"`
+	Direction  string `json:"direction"` // "incoming" or "outgoing"
+	PeerID     string `json:"peer_id"`
+	PeerName   string `json:"peer_name"`
+	RemoteAddr string `json:"remote_addr"`
+	Status     string `json:"status"` // "connected", "rejected", "blocked", "disconnected"
+	Detail     string `json:"detail,omitempty"`
 }
 
 // Config holds persistent device identity, security settings, and WAN relay settings.
 type Config struct {
-	DeviceID         string              `json:"device_id"`
-	Alias            string              `json:"alias"`
-	SessionPIN       string              `json:"session_pin"`
-	PermanentPassHash string             `json:"permanent_pass_hash,omitempty"`
-	RelayURL         string              `json:"relay_url"`
-	Permissions      protocol.PermConfig `json:"permissions"`
+	DeviceID          string              `json:"device_id"`
+	Alias             string              `json:"alias"`
+	SessionPIN        string              `json:"session_pin"`
+	PermanentPassHash string              `json:"permanent_pass_hash,omitempty"`
+	RequireApproval   bool                `json:"require_approval"`
+	AutoRotatePIN     bool                `json:"auto_rotate_pin"`
+	RelayURL          string              `json:"relay_url"`
+	Permissions       protocol.PermConfig `json:"permissions"`
 }
 
-// Manager manages device identity, PIN rotation, password verification, and session audit logs.
+type failTracker struct {
+	failures    int
+	lockedUntil time.Time
+}
+
+// Manager manages device identity, PIN rotation, iterated password hashing, brute-force protection, and audit logs.
 type Manager struct {
-	mu         sync.RWMutex
-	cfgPath    string
-	cfg        Config
-	auditLogs  []AuditRecord
+	mu          sync.RWMutex
+	cfgPath     string
+	cfg         Config
+	auditLogs   []AuditRecord
+	rateTrack   map[string]*failTracker
+	localUITok  string
 }
 
 // LoadOrCreate loads identity config from disk or initializes a fresh 9-digit Device ID and 6-digit PIN.
@@ -61,10 +78,17 @@ func LoadOrCreate(configDir string, defaultRelayURL string) (*Manager, error) {
 		return nil, fmt.Errorf("create config dir: %w", err)
 	}
 
+	tokBytes := make([]byte, 24)
+	_, _ = rand.Read(tokBytes)
+
 	cfgPath := filepath.Join(configDir, "config.json")
+	existed := rawExists(cfgPath)
+
 	m := &Manager{
-		cfgPath:   cfgPath,
-		auditLogs: make([]AuditRecord, 0, 64),
+		cfgPath:    cfgPath,
+		auditLogs:  make([]AuditRecord, 0, 64),
+		rateTrack:  make(map[string]*failTracker),
+		localUITok: hex.EncodeToString(tokBytes),
 	}
 
 	if raw, err := os.ReadFile(cfgPath); err == nil {
@@ -92,10 +116,7 @@ func LoadOrCreate(configDir string, defaultRelayURL string) (*Manager, error) {
 		m.cfg.RelayURL = defaultRelayURL
 		changed = true
 	}
-	// Default permissions for newly initialized installations
-	if !changed && rawExists(cfgPath) {
-		// keep loaded permissions
-	} else if !rawExists(cfgPath) {
+	if !existed {
 		m.cfg.Permissions = protocol.PermConfig{
 			AllowControl:   true,
 			AllowFiles:     true,
@@ -116,6 +137,11 @@ func rawExists(path string) bool {
 	return err == nil
 }
 
+// LocalUIToken returns the per-process secret CSRF token injected into the local UI session.
+func (m *Manager) LocalUIToken() string {
+	return m.localUITok
+}
+
 // GetConfig returns a snapshot of the current device configuration.
 func (m *Manager) GetConfig() Config {
 	m.mu.RLock()
@@ -132,7 +158,7 @@ func (m *Manager) RotatePIN() string {
 	return m.cfg.SessionPIN
 }
 
-// SetPermanentPassword sets or clears an unattended permanent password (stored hashed with SHA-256 + device salt).
+// SetPermanentPassword sets or clears an unattended permanent password (stored stretched with 120,000 HMAC-SHA256 rounds).
 func (m *Manager) SetPermanentPassword(password string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -152,8 +178,8 @@ func (m *Manager) HasPermanentPassword() bool {
 	return m.cfg.PermanentPassHash != ""
 }
 
-// UpdateSettings updates alias, relay URL, and host permissions.
-func (m *Manager) UpdateSettings(alias string, relayURL string, perms protocol.PermConfig) error {
+// UpdateSettings updates alias, relay URL, security policies, and host permissions.
+func (m *Manager) UpdateSettings(alias string, relayURL string, perms protocol.PermConfig, requireApproval bool, autoRotatePIN bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if strings.TrimSpace(alias) != "" {
@@ -161,28 +187,80 @@ func (m *Manager) UpdateSettings(alias string, relayURL string, perms protocol.P
 	}
 	m.cfg.RelayURL = strings.TrimSpace(relayURL)
 	m.cfg.Permissions = perms
+	m.cfg.RequireApproval = requireApproval
+	m.cfg.AutoRotatePIN = autoRotatePIN
 	return m.saveLocked()
+}
+
+// CheckBruteForceLock returns (locked, remainingSeconds) for a given source IP or controller identifier.
+func (m *Manager) CheckBruteForceLock(actorKey string) (bool, int) {
+	key := normalizeActorKey(actorKey)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	tr, ok := m.rateTrack[key]
+	if !ok {
+		return false, 0
+	}
+	now := time.Now()
+	if tr.lockedUntil.After(now) {
+		rem := int(tr.lockedUntil.Sub(now).Seconds()) + 1
+		return true, rem
+	}
+	if !tr.lockedUntil.IsZero() && now.After(tr.lockedUntil) {
+		delete(m.rateTrack, key)
+	}
+	return false, 0
+}
+
+// VerifySecretWithRateLimit enforces anti-brute-force lockout (5 failures -> 5 min ban) and constant-time secret matching.
+// Returns (accepted, usedPermanentPass, remainingLockSeconds).
+func (m *Manager) VerifySecretWithRateLimit(actorKey string, candidate string) (bool, bool, int) {
+	if locked, rem := m.CheckBruteForceLock(actorKey); locked {
+		return false, false, rem
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	candidate = strings.TrimSpace(candidate)
+	matchedPIN := false
+	matchedPerm := false
+
+	if candidate != "" {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(m.cfg.SessionPIN)) == 1 {
+			matchedPIN = true
+		} else if m.cfg.PermanentPassHash != "" {
+			candHash := m.hashPasswordLocked(candidate)
+			if subtle.ConstantTimeCompare([]byte(candHash), []byte(m.cfg.PermanentPassHash)) == 1 {
+				matchedPerm = true
+			}
+		}
+	}
+
+	key := normalizeActorKey(actorKey)
+	if matchedPIN || matchedPerm {
+		delete(m.rateTrack, key)
+		return true, matchedPerm, 0
+	}
+
+	tr, exists := m.rateTrack[key]
+	if !exists {
+		tr = &failTracker{}
+		m.rateTrack[key] = tr
+	}
+	tr.failures++
+	if tr.failures >= MaxFailedPINAttempts {
+		tr.lockedUntil = time.Now().Add(LockoutDuration)
+		return false, false, int(LockoutDuration.Seconds())
+	}
+	return false, false, 0
 }
 
 // VerifySecret checks if candidate matches either the active 6-digit PIN or the permanent unattended password.
 func (m *Manager) VerifySecret(candidate string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" {
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(candidate), []byte(m.cfg.SessionPIN)) == 1 {
-		return true
-	}
-	if m.cfg.PermanentPassHash != "" {
-		candHash := m.hashPasswordLocked(candidate)
-		if subtle.ConstantTimeCompare([]byte(candHash), []byte(m.cfg.PermanentPassHash)) == 1 {
-			return true
-		}
-	}
-	return false
+	ok, _, _ := m.VerifySecretWithRateLimit("internal", candidate)
+	return ok
 }
 
 // RecordAudit appends an entry to the in-memory session audit trail (capped at 200 entries).
@@ -207,9 +285,19 @@ func (m *Manager) GetAuditLogs() []AuditRecord {
 	return out
 }
 
+// Stretched key derivation (120,000 rounds of HMAC-SHA256 with device salt) resistant to offline GPU brute-forcing.
 func (m *Manager) hashPasswordLocked(pw string) string {
-	sum := sha256.Sum256([]byte("ai-remote:" + CleanID(m.cfg.DeviceID) + ":" + pw))
-	return hex.EncodeToString(sum[:])
+	salt := []byte("ai-remote-v2-salt:" + CleanID(m.cfg.DeviceID))
+	mac := hmac.New(sha256.New, salt)
+	mac.Write([]byte(pw))
+	digest := mac.Sum(nil)
+
+	for i := 1; i < pbkdfIterations; i++ {
+		mac.Reset()
+		mac.Write(digest)
+		digest = mac.Sum(digest[:0])
+	}
+	return "v2$" + hex.EncodeToString(digest)
 }
 
 func (m *Manager) saveLocked() error {
@@ -218,6 +306,31 @@ func (m *Manager) saveLocked() error {
 		return err
 	}
 	return os.WriteFile(m.cfgPath, data, 0o600)
+}
+
+func normalizeActorKey(addr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err == nil && host != "" {
+		return host
+	}
+	if addr == "" {
+		return "unknown"
+	}
+	return addr
+}
+
+// IsLoopbackRequest checks whether an HTTP request originates from localhost (127.0.0.1 or ::1).
+// Prevents attackers on the same Wi-Fi/LAN from opening http://<victim-lan-ip>:7080 to spy on the victim's PIN or settings!
+func IsLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return host == "localhost"
+	}
+	return ip.IsLoopback()
 }
 
 // GenerateDigits produces n cryptographically random numeric digits (first digit non-zero).

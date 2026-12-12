@@ -8,6 +8,7 @@ type MessageType string
 const (
 	// Authentication & Session Handshake
 	MsgAuthRequest  MessageType = "auth_request"
+	MsgAuthPending  MessageType = "auth_pending"
 	MsgAuthResponse MessageType = "auth_response"
 	MsgHostInfo     MessageType = "host_info"
 	MsgPing         MessageType = "ping"
@@ -74,11 +75,13 @@ type AuthRequest struct {
 
 // AuthResponse confirms or rejects a remote session.
 type AuthResponse struct {
-	Accepted    bool       `json:"accepted"`
-	SessionID   string     `json:"session_id,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
-	Host        HostStatus `json:"host,omitempty"`
-	Permissions PermConfig `json:"permissions"`
+	Accepted        bool       `json:"accepted"`
+	SessionID       string     `json:"session_id,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	Host            HostStatus `json:"host,omitempty"`
+	Permissions     PermConfig `json:"permissions"`
+	Encrypted       bool       `json:"encrypted"`
+	E2EEFingerprint string     `json:"e2ee_fingerprint,omitempty"`
 }
 
 // PermConfig defines what actions the remote controller is permitted to perform.

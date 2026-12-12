@@ -665,6 +665,17 @@ textarea:focus {
   color: hsl(156, 76%, 60%);
 }
 
+.e2ee-pill {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--emerald-soft);
+  border: 1px solid hsla(156, 72%, 52%, 0.35);
+  color: hsl(156, 82%, 68%);
+}
+
 .telemetry-pill {
   font-family: var(--font-mono);
   font-size: 0.77rem;

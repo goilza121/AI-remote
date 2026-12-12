@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	Version = "0.1.0-beta"
+	Version = "0.2.0"
 	Commit  = "dev"
 )
 
@@ -47,7 +47,7 @@ func main() {
 	}
 	if *relayURL != "" && authMgr.GetConfig().RelayURL != *relayURL {
 		cfg := authMgr.GetConfig()
-		_ = authMgr.UpdateSettings(cfg.Alias, *relayURL, cfg.Permissions)
+		_ = authMgr.UpdateSettings(cfg.Alias, *relayURL, cfg.Permissions, cfg.RequireApproval, cfg.AutoRotatePIN)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -63,7 +63,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	node.RegisterRoutes(mux)
-	mux.Handle("/", ui.Handler())
+	mux.Handle("/", node.ProtectLocalUI(ui.Handler()))
 
 	listenAddr := fmt.Sprintf("%s:%d", *bindAddr, *port)
 	srv := &http.Server{
