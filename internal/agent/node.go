@@ -24,6 +24,7 @@ import (
 	"github.com/goilza121/AI-remote/internal/protocol"
 	"github.com/goilza121/AI-remote/internal/relay"
 	"github.com/goilza121/AI-remote/internal/terminal"
+	"github.com/goilza121/AI-remote/internal/updater"
 	"github.com/gorilla/websocket"
 )
 
@@ -53,6 +54,7 @@ type Node struct {
 	embeddedRelay *relay.Server
 	captureEng    *capture.Engine
 	inputInj      *input.Injector
+	updateSvc     *updater.Service
 	listenPort    int
 
 	relayOnline atomic.Bool
@@ -78,8 +80,16 @@ func NewNode(authMgr *auth.Manager, port int, discoveryPort int, forceVirtual bo
 		embeddedRelay: relay.NewServer(),
 		captureEng:    capEng,
 		inputInj:      inj,
+		updateSvc:     updater.NewService(updater.BuildMeta{Version: "0.1.0-beta", Commit: "dev", Repo: updater.DefaultRepo}),
 		listenPort:    port,
 		sessions:      make(map[string]*ActiveSession),
+	}
+}
+
+// SetUpdater attaches a customized updater service (with compile-time version and git commit SHA).
+func (n *Node) SetUpdater(svc *updater.Service) {
+	if svc != nil {
+		n.updateSvc = svc
 	}
 }
 
@@ -241,6 +251,8 @@ func (n *Node) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/password", n.handleAPIPassword)
 	mux.HandleFunc("/api/sessions/kick", n.handleAPIKickSession)
 	mux.HandleFunc("/api/preview.jpg", n.handleAPILocalPreview)
+	mux.HandleFunc("/api/update/check", n.handleAPIUpdateCheck)
+	mux.HandleFunc("/api/update/apply", n.handleAPIUpdateApply)
 }
 
 // serveHostSession authenticates an incoming controller WebSocket and streams desktop frames + processes remote input/files/terminal.
@@ -714,7 +726,11 @@ func (n *Node) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	n.sessionsMu.RUnlock()
 
+	meta := n.updateSvc.Meta()
 	writeJSON(w, map[string]any{
+		"version":             meta.Version,
+		"commit":              meta.Commit,
+		"github_repo":         meta.Repo,
 		"device_id":           auth.CleanID(cfg.DeviceID),
 		"formatted_id":        auth.FormatID(cfg.DeviceID),
 		"alias":               cfg.Alias,
@@ -858,6 +874,37 @@ func (n *Node) handleAPILocalPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(jpg)
+}
+
+func (n *Node) handleAPIUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	res, err := n.updateSvc.Check()
+	if err != nil {
+		writeJSON(w, map[string]any{
+			"error":            err.Error(),
+			"current_version":  res.CurrentVersion,
+			"current_commit":   res.CurrentCommit,
+			"release_page_url": res.ReleasePageURL,
+		})
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (n *Node) handleAPIUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res, err := n.updateSvc.Apply(true)
+	if err != nil {
+		writeJSON(w, map[string]any{
+			"success": false,
+			"error":   err.Error(),
+			"message": res.Message,
+		})
+		return
+	}
+	writeJSON(w, res)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

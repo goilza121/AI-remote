@@ -17,9 +17,13 @@ import (
 	"github.com/goilza121/AI-remote/internal/auth"
 	"github.com/goilza121/AI-remote/internal/discovery"
 	"github.com/goilza121/AI-remote/internal/ui"
+	"github.com/goilza121/AI-remote/internal/updater"
 )
 
-var Version = "0.1.0-beta"
+var (
+	Version = "0.1.0-beta"
+	Commit  = "dev"
+)
 
 func main() {
 	port := flag.Int("port", 7080, "Local HTTP/WebSocket port for AI-Remote Unified Host & Controller")
@@ -33,7 +37,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("AI-Remote %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("AI-Remote %s (commit %s, %s/%s)\n", Version, Commit, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 
@@ -50,6 +54,11 @@ func main() {
 	defer stop()
 
 	node := agent.NewNode(authMgr, *port, *discoveryPort, *forceVirtual)
+	node.SetUpdater(updater.NewService(updater.BuildMeta{
+		Version: Version,
+		Commit:  Commit,
+		Repo:    updater.DefaultRepo,
+	}))
 	node.Start(ctx)
 
 	mux := http.NewServeMux()

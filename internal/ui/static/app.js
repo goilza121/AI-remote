@@ -66,6 +66,12 @@
       const data = await res.json();
       state.myStatus = data;
 
+      const verLabel = data.commit && data.commit !== 'dev'
+        ? `v${data.version} (${data.commit.slice(0, 7)})`
+        : `v${data.version || '0.1.0'}`;
+      el('app-version-tag').textContent = verLabel;
+      el('settings-current-version').textContent = verLabel;
+
       el('my-device-id').textContent = data.formatted_id;
       el('my-session-pin').textContent = state.pinHidden ? '••••••' : data.session_pin;
       el('host-alias-label').textContent = `${data.alias} (${data.os}/${data.arch})`;
@@ -819,9 +825,159 @@
     el('chat-input').value = '';
   });
 
+  // GitHub Auto-Update Checker & One-Click Installer (goilza121/AI-remote)
+  function openUpdateModal() {
+    el('update-modal').classList.remove('hidden');
+    checkForUpdates(true);
+  }
+
+  function closeUpdateModal() {
+    el('update-modal').classList.add('hidden');
+  }
+
+  async function checkForUpdates(interactive = false) {
+    if (interactive) {
+      el('update-modal-status').textContent = 'กำลังตรวจสอบเวอร์ชันและการแก้ไขล่าสุดจาก GitHub (goilza121/AI-remote)...';
+      el('update-progress-banner').classList.add('hidden');
+      el('btn-recheck-update').disabled = true;
+    }
+
+    try {
+      const res = await fetch('/api/update/check');
+      const info = await res.json();
+
+      if (el('btn-recheck-update')) el('btn-recheck-update').disabled = false;
+
+      if (info.error) {
+        if (interactive) {
+          el('update-modal-status').textContent = info.error;
+        }
+        el('settings-update-summary').textContent = 'ตรวจสอบไม่สำเร็จ';
+        return;
+      }
+
+      const curText = info.current_commit && info.current_commit !== 'dev'
+        ? `${info.current_version} (${info.current_commit})`
+        : info.current_version;
+      const latText = info.latest_commit
+        ? `${info.latest_version} (${info.latest_commit})`
+        : info.latest_version;
+
+      el('modal-current-ver').textContent = curText || '-';
+      el('modal-latest-ver').textContent = latText || '-';
+      el('modal-commit-msg').textContent = info.commit_message || 'เวอร์ชันล่าสุดบน main branch';
+      el('modal-commit-msg').title = info.commit_message || '';
+
+      if (info.release_page_url) {
+        el('link-github-release').href = info.release_page_url;
+      }
+
+      el('update-modal-status').textContent = info.message || '';
+
+      const railBtn = el('btn-rail-update');
+      const railDot = el('rail-update-dot');
+      const railLabel = el('rail-update-label');
+      const headerBtn = el('btn-header-update');
+      const confirmBtn = el('btn-confirm-apply-update');
+      const settingsApplyBtn = el('btn-settings-apply-update');
+
+      if (info.update_available) {
+        railBtn.classList.add('has-update');
+        railDot.classList.remove('hidden');
+        railLabel.textContent = 'มีอัปเดตใหม่! กดเพื่ออัปเดต';
+        headerBtn.textContent = 'มีอัปเดตใหม่บน GitHub!';
+        headerBtn.className = 'btn btn-primary';
+        el('settings-update-summary').textContent = `มีอัปเดตใหม่: ${latText}`;
+
+        if (info.can_self_update) {
+          confirmBtn.classList.remove('hidden');
+          settingsApplyBtn.classList.remove('hidden');
+        } else {
+          confirmBtn.classList.add('hidden');
+          settingsApplyBtn.classList.add('hidden');
+        }
+      } else {
+        railBtn.classList.remove('has-update');
+        railDot.classList.add('hidden');
+        railLabel.textContent = 'เช็กอัปเดตโปรแกรม';
+        headerBtn.textContent = 'อัปเดตโปรแกรม';
+        headerBtn.className = 'btn btn-secondary';
+        el('settings-update-summary').textContent = 'เป็นเวอร์ชันล่าสุดแล้ว';
+        confirmBtn.classList.add('hidden');
+        settingsApplyBtn.classList.add('hidden');
+      }
+    } catch (_) {
+      if (el('btn-recheck-update')) el('btn-recheck-update').disabled = false;
+      if (interactive) {
+        el('update-modal-status').textContent = 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์อัปเดตได้ในขณะนี้';
+      }
+    }
+  }
+
+  async function applySelfUpdate() {
+    const banner = el('update-progress-banner');
+    const confirmBtn = el('btn-confirm-apply-update');
+    confirmBtn.disabled = true;
+    banner.classList.remove('hidden');
+    banner.textContent = 'กำลังดาวน์โหลดไฟล์อัปเดตจาก GitHub ตรวจสอบ SHA-256 และติดตั้งทับตัวเดิม...';
+
+    try {
+      const res = await fetch('/api/update/apply', { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) {
+        banner.textContent = data.error || data.message || 'ไม่สามารถอัปเดตอัตโนมัติได้';
+        confirmBtn.disabled = false;
+        return;
+      }
+
+      banner.textContent = data.message || 'อัปเดตสำเร็จ! กำลังรีสตาร์ทโปรแกรมและโหลดหน้าจอใหม่อัตโนมัติ...';
+      showToast('อัปเดตสำเร็จ กำลังรีสตาร์ท AI-Remote...');
+
+      // Wait for restarted binary to come back online, then reload UI smoothly
+      setTimeout(() => waitForRestartAndReload(0), 1500);
+    } catch (_) {
+      // Connection drop during restart is expected
+      banner.textContent = 'กำลังรีสตาร์ทเข้าสู่เวอร์ชันใหม่...';
+      setTimeout(() => waitForRestartAndReload(0), 1500);
+    }
+  }
+
+  async function waitForRestartAndReload(attempt) {
+    if (attempt > 20) {
+      location.reload();
+      return;
+    }
+    try {
+      const res = await fetch('/api/status', { cache: 'no-store' });
+      if (res.ok) {
+        location.reload();
+        return;
+      }
+    } catch (_) {
+      // still restarting
+    }
+    setTimeout(() => waitForRestartAndReload(attempt + 1), 900);
+  }
+
+  el('btn-rail-update').addEventListener('click', openUpdateModal);
+  el('btn-header-update').addEventListener('click', openUpdateModal);
+  el('btn-settings-check-update').addEventListener('click', openUpdateModal);
+  el('btn-settings-apply-update').addEventListener('click', () => {
+    openUpdateModal();
+    applySelfUpdate();
+  });
+  el('btn-close-update-modal').addEventListener('click', closeUpdateModal);
+  el('btn-recheck-update').addEventListener('click', () => checkForUpdates(true));
+  el('btn-confirm-apply-update').addEventListener('click', applySelfUpdate);
+  el('update-modal').addEventListener('click', (ev) => {
+    if (ev.target === el('update-modal')) closeUpdateModal();
+  });
+
   // Initial load & periodic polling
   refreshStatus();
   refreshPeers();
+  setTimeout(() => checkForUpdates(false), 1800);
   setInterval(refreshStatus, 3000);
   setInterval(refreshPeers, 4500);
+  setInterval(() => checkForUpdates(false), 10 * 60 * 1000);
 })();

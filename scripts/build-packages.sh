@@ -4,12 +4,13 @@ set -euo pipefail
 VERSION="${VERSION:-0.1.0}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
+COMMIT_SHA="${COMMIT_SHA:-$(git -C "${ROOT_DIR}" rev-parse --short=7 HEAD 2>/dev/null || echo "dev")}"
 
-echo "==> Cleaning ${DIST_DIR}"
+echo "==> Cleaning ${DIST_DIR} (version=${VERSION}, commit=${COMMIT_SHA})"
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
 
-LDFLAGS="-s -w -X main.Version=${VERSION}"
+LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT_SHA}"
 
 echo "==> [1/4] Building Linux amd64 executables..."
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o "${DIST_DIR}/ai-remote-linux-amd64" ./cmd/ai-remote

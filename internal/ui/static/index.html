@@ -24,7 +24,7 @@
         </div>
         <div class="brand-copy">
           <span class="brand-name">AI-Remote</span>
-          <span class="brand-tag">v0.1 Test Edition</span>
+          <span id="app-version-tag" class="brand-tag">v0.1.0</span>
         </div>
       </div>
 
@@ -65,6 +65,17 @@
       </nav>
 
       <div class="rail-footer">
+        <button id="btn-rail-update" class="rail-update-btn" type="button" title="ตรวจสอบและอัปเดตโปรแกรมจาก GitHub (goilza121/AI-remote)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+            <path d="M3 3v5h5"></path>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+            <path d="M16 16h5v5"></path>
+          </svg>
+          <span id="rail-update-label">เช็กอัปเดตโปรแกรม</span>
+          <span id="rail-update-dot" class="update-notify-dot hidden"></span>
+        </button>
+
         <div class="status-line">
           <span id="lan-status-indicator" class="status-led online"></span>
           <span id="lan-status-label">LAN พร้อมใช้งาน</span>
@@ -85,9 +96,14 @@
             <h1>ศูนย์ควบคุมรีโมทระยะไกลแบบครบวงจร</h1>
             <p class="subtitle">รับการรีโมทเข้าเครื่องนี้ หรือเชื่อมต่อไปควบคุมเครื่องปลายทางทั้งในวง LAN และข้ามเครือข่ายอินเทอร์เน็ต</p>
           </div>
-          <button id="btn-self-test" class="btn btn-ghost" type="button" title="ทดสอบรีโมทเข้าเครื่องตัวเองทันทีเพื่อเช็กภาพ เมาส์ คีย์บอร์ด และระบบโอนไฟล์">
-            ทดสอบรีโมทเครื่องตัวเอง (Quick Test)
-          </button>
+          <div class="header-actions">
+            <button id="btn-header-update" class="btn btn-secondary" type="button" title="ตรวจสอบและอัปเดตเวอร์ชันล่าสุดจาก GitHub (goilza121/AI-remote)">
+              อัปเดตโปรแกรม
+            </button>
+            <button id="btn-self-test" class="btn btn-ghost" type="button" title="ทดสอบรีโมทเข้าเครื่องตัวเองทันทีเพื่อเช็กภาพ เมาส์ คีย์บอร์ด และระบบโอนไฟล์">
+              ทดสอบรีโมทเครื่องตัวเอง (Quick Test)
+            </button>
+          </div>
         </header>
 
         <div class="unified-split">
@@ -380,6 +396,25 @@
           </form>
 
           <div class="settings-right-stack">
+            <div class="pane">
+              <h2>อัปเดตซอฟต์แวร์จาก GitHub (Auto-Updater)</h2>
+              <p class="pane-desc">ตรวจสอบการแก้ไขโค้ดหรือเวอร์ชันใหม่จากโปรเจกต์ <code>goilza121/AI-remote</code> และติดตั้งทับตัวเดิมอัตโนมัติ</p>
+              <div class="host-meta-box" style="margin-bottom: 14px;">
+                <div class="meta-row">
+                  <span class="meta-key">เวอร์ชันที่ใช้งานอยู่</span>
+                  <code id="settings-current-version">-</code>
+                </div>
+                <div class="meta-row">
+                  <span class="meta-key">สถานะล่าสุดบน GitHub</span>
+                  <span id="settings-update-summary">ยังไม่ได้ตรวจสอบ</span>
+                </div>
+              </div>
+              <div class="inline-actions">
+                <button id="btn-settings-check-update" class="btn btn-secondary" type="button">ตรวจสอบอัปเดตตอนนี้</button>
+                <button id="btn-settings-apply-update" class="btn btn-primary hidden" type="button">ดาวน์โหลด &amp; อัปเดตทันที</button>
+              </div>
+            </div>
+
             <form id="password-form" class="pane">
               <h2>รหัสผ่านถาวร (Unattended Access)</h2>
               <p class="pane-desc">ตั้งรหัสผ่านส่วนตัวเพื่อให้คุณรีโมทเข้าเครื่องนี้จากที่ไหนก็ได้โดยไม่ต้องมีคนคอยอ่านรหัส PIN หน้าจอ (เว้นว่างเพื่อยกเลิก)</p>
@@ -401,6 +436,47 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- GitHub Software Update Modal -->
+  <div id="update-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="update-modal-title">อัปเดตโปรแกรม AI-Remote</h2>
+        <button id="btn-close-update-modal" class="icon-action" type="button">ปิด</button>
+      </div>
+
+      <div class="modal-body">
+        <p id="update-modal-status" class="pane-desc">กำลังเชื่อมต่อ GitHub (goilza121/AI-remote) เพื่อตรวจสอบเวอร์ชันล่าสุด...</p>
+
+        <div class="host-meta-box">
+          <div class="meta-row">
+            <span class="meta-key">เวอร์ชันเครื่องนี้</span>
+            <code id="modal-current-ver">-</code>
+          </div>
+          <div class="meta-row">
+            <span class="meta-key">เวอร์ชันล่าสุดบน GitHub</span>
+            <code id="modal-latest-ver">-</code>
+          </div>
+          <div class="meta-row">
+            <span class="meta-key">รายละเอียดการอัปเดตล่าสุด</span>
+            <span id="modal-commit-msg" class="commit-note">-</span>
+          </div>
+        </div>
+
+        <div id="update-progress-banner" class="update-info-banner hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <a id="link-github-release" class="btn btn-ghost" href="https://github.com/goilza121/AI-remote" target="_blank" rel="noopener noreferrer">
+          เปิดดูบน GitHub
+        </a>
+        <button id="btn-recheck-update" class="btn btn-secondary" type="button">เช็กอีกครั้ง</button>
+        <button id="btn-confirm-apply-update" class="btn btn-primary hidden" type="button">
+          อัปเดตและรีสตาร์ทโปรแกรม
+        </button>
+      </div>
+    </div>
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
