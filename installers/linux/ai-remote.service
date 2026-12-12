@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ai-remote --no-open --port 7080
+ExecStart=/usr/bin/ai-remote --headless --port 7080
 Restart=on-failure
 RestartSec=3
 

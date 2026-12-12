@@ -467,25 +467,9 @@ func cleanOldExecutableBackup() {
 }
 
 func restartSelf(exePath string) {
-	args := filterArgsWithNoOpen(os.Args[1:])
-	cmd := exec.Command(exePath, args...)
+	cmd := exec.Command(exePath, os.Args[1:]...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	_ = cmd.Start()
 	os.Exit(0)
-}
-
-func filterArgsWithNoOpen(args []string) []string {
-	hasNoOpen := false
-	for _, a := range args {
-		if a == "--no-open" || a == "-no-open" {
-			hasNoOpen = true
-			break
-		}
-	}
-	if !hasNoOpen {
-		// Keep existing browser tab open and reconnect smoothly without popping a duplicate browser window
-		return append(append([]string{}, args...), "--no-open")
-	}
-	return args
 }
