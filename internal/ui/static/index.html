@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-Remote — โปรแกรมรีโมทควบคุมระยะไกล (Unified Host &amp; Controller)</title>
+  <meta name="description" content="โปรแกรมรีโมททางไกลทั้งในเครือข่าย (LAN) และนอกเครือข่าย (WAN) รวมผู้ควบคุมและผู้ถูกควบคุมไว้ในตัวเดียว" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="nav-rail" aria-label="Main Navigation">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2.5"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+            <path d="M7 10l3 3 7-7"></path>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">AI-Remote</span>
+          <span class="brand-tag">v0.1 Test Edition</span>
+        </div>
+      </div>
+
+      <nav class="nav-links">
+        <button id="nav-btn-home" class="nav-item active" data-view="home" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9">
+            <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+            <path d="M2 20h20"></path>
+          </svg>
+          <span>หน้าหลักรีโมท</span>
+        </button>
+
+        <button id="nav-btn-devices" class="nav-item" data-view="devices" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a8 8 0 1 0-14.8 0"></path>
+            <path d="M16.2 13.5a4.5 4.5 0 1 0-8.4 0"></path>
+          </svg>
+          <span>เครื่องในเครือข่าย</span>
+          <span id="peer-count-badge" class="count-chip">0</span>
+        </button>
+
+        <button id="nav-btn-session" class="nav-item hidden" data-view="session" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+          <span>หน้าจอที่กำลังควบคุม</span>
+          <span class="live-dot"></span>
+        </button>
+
+        <button id="nav-btn-settings" class="nav-item" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"></path>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+          </svg>
+          <span>ความปลอดภัย &amp; เครือข่าย</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <div class="status-line">
+          <span id="lan-status-indicator" class="status-led online"></span>
+          <span id="lan-status-label">LAN พร้อมใช้งาน</span>
+        </div>
+        <div class="status-line">
+          <span id="wan-status-indicator" class="status-led"></span>
+          <span id="wan-status-label">WAN Relay: รอตั้งค่า</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- VIEW 1: Unified Home (Left: This Machine / Host, Right: Control Remote Machine / Controller) -->
+      <section id="view-home" class="view-panel active">
+        <header class="page-header">
+          <div>
+            <h1>ศูนย์ควบคุมรีโมทระยะไกลแบบครบวงจร</h1>
+            <p class="subtitle">รับการรีโมทเข้าเครื่องนี้ หรือเชื่อมต่อไปควบคุมเครื่องปลายทางทั้งในวง LAN และข้ามเครือข่ายอินเทอร์เน็ต</p>
+          </div>
+          <button id="btn-self-test" class="btn btn-ghost" type="button" title="ทดสอบรีโมทเข้าเครื่องตัวเองทันทีเพื่อเช็กภาพ เมาส์ คีย์บอร์ด และระบบโอนไฟล์">
+            ทดสอบรีโมทเครื่องตัวเอง (Quick Test)
+          </button>
+        </header>
+
+        <div class="unified-split">
+          <!-- HOST PANE: Allow Remote Control (ผู้ถูกควบคุม) -->
+          <article class="pane host-pane">
+            <div class="pane-head">
+              <div>
+                <span class="role-tag host-tag">ฝั่งผู้ถูกควบคุม (Host)</span>
+                <h2>อนุญาตให้เครื่องอื่นรีโมทเข้ามา</h2>
+              </div>
+              <span id="capture-mode-badge" class="meta-badge">ตรวจจับหน้าจอ...</span>
+            </div>
+
+            <p class="pane-desc">บอกรหัสเครื่อง 9 หลัก และรหัส PIN ด้านล่างให้กับผู้ที่คุณต้องการให้เข้ามาควบคุมเครื่องนี้</p>
+
+            <div class="credential-block">
+              <div class="cred-field">
+                <label>รหัสประจำเครื่องของคุณ (Your Device ID)</label>
+                <div class="cred-value-row">
+                  <span id="my-device-id" class="mono-display">--- --- ---</span>
+                  <button id="btn-copy-id" class="icon-action" type="button" title="คัดลอกรหัสเครื่อง">
+                    คัดลอก
+                  </button>
+                </div>
+              </div>
+
+              <div class="cred-field">
+                <label>รหัสผ่านชั่วคราว (One-Time PIN)</label>
+                <div class="cred-value-row">
+                  <span id="my-session-pin" class="mono-display pin-text">------</span>
+                  <div class="inline-actions">
+                    <button id="btn-toggle-pin" class="icon-action" type="button">ซ่อน</button>
+                    <button id="btn-rotate-pin" class="icon-action" type="button" title="สุ่มรหัส PIN ใหม่">สุ่มใหม่</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="host-meta-box">
+              <div class="meta-row">
+                <span class="meta-key">ชื่อเครื่อง</span>
+                <strong id="host-alias-label">-</strong>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">Direct LAN IP</span>
+                <code id="host-ip-label">-</code>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">รหัสผ่านถาวร (Unattended)</span>
+                <span id="unattended-state-label">ยังไม่เปิดใช้</span>
+              </div>
+            </div>
+
+            <!-- Active Incoming Controllers -->
+            <div class="incoming-box">
+              <div class="incoming-header">
+                <span>ผู้ที่กำลังเชื่อมต่อเข้ามาตอนนี้</span>
+                <span id="incoming-count" class="count-chip">0</span>
+              </div>
+              <div id="incoming-sessions-list" class="incoming-list">
+                <p class="empty-hint">ยังไม่มีผู้ควบคุมเชื่อมต่อเข้ามา</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- CONTROLLER PANE: Control Remote Device (ผู้ควบคุม) -->
+          <article class="pane controller-pane">
+            <div class="pane-head">
+              <div>
+                <span class="role-tag ctrl-tag">ฝั่งผู้ควบคุม (Controller)</span>
+                <h2>รีโมทไปควบคุมเครื่องปลายทาง</h2>
+              </div>
+            </div>
+
+            <p class="pane-desc">กรอกรหัสเครื่องปลายทาง 9 หลัก (ค้นหาผ่าน LAN อัตโนมัติ หรือทะลุออก WAN Relay) หรือระบุ <code>IP:Port</code> โดยตรง</p>
+
+            <form id="connect-form" class="connect-form">
+              <div class="form-group">
+                <label for="input-target-id">รหัสเครื่องปลายทาง (Remote ID หรือ IP:Port)</label>
+                <input
+                  id="input-target-id"
+                  type="text"
+                  placeholder="เช่น 482 910 335 หรือ 192.168.1.20:7080"
+                  autocomplete="off"
+                  required
+                />
+              </div>
+
+              <div class="form-row-two">
+                <div class="form-group">
+                  <label for="input-target-pin">รหัส PIN หรือรหัสผ่านปลายทาง</label>
+                  <input
+                    id="input-target-pin"
+                    type="password"
+                    placeholder="รหัส PIN 6 หลัก"
+                    autocomplete="off"
+                    required
+                  />
+                </div>
+
+                <div class="form-group">
+                  <label for="select-route-mode">โหมดเส้นทางเครือข่าย</label>
+                  <select id="select-route-mode">
+                    <option value="auto">อัตโนมัติ (LAN ก่อน → WAN Relay)</option>
+                    <option value="lan">เฉพาะในเครือข่าย (LAN / Direct IP)</option>
+                    <option value="wan">บังคับผ่านนอกเครือข่าย (WAN Relay)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="connect-error-banner" class="alert-banner hidden" role="alert"></div>
+
+              <button id="btn-connect-submit" class="btn btn-primary btn-block" type="submit">
+                เชื่อมต่อและเริ่มควบคุมหน้าจอ
+              </button>
+            </form>
+
+            <!-- Quick Discovered Peers Strip -->
+            <div class="quick-peers-section">
+              <div class="section-bar">
+                <span>เครื่องที่ตรวจพบอัตโนมัติ (LAN &amp; WAN)</span>
+                <button id="btn-refresh-peers" class="text-btn" type="button">สแกนใหม่</button>
+              </div>
+              <div id="quick-peers-container" class="peer-compact-list">
+                <p class="empty-hint">กำลังสแกนหาเครื่องในวง LAN และบน Relay...</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Discovered Devices Directory -->
+      <section id="view-devices" class="view-panel">
+        <header class="page-header">
+          <div>
+            <h1>รายการเครื่องที่พร้อมเชื่อมต่อ</h1>
+            <p class="subtitle">ตรวจพบอัตโนมัติผ่าน UDP Broadcast ในเครือข่ายเดียวกัน (LAN) และเครื่องที่ลงทะเบียนบน WAN Relay Server</p>
+          </div>
+          <button id="btn-refresh-devices-page" class="btn btn-secondary" type="button">รีเฟรชรายการ</button>
+        </header>
+
+        <div id="devices-directory-list" class="device-table-wrap">
+          <p class="empty-hint">ยังไม่มีเครื่องอื่นออนไลน์ในขณะนี้</p>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Active Remote Desktop & Management Session -->
+      <section id="view-session" class="view-panel session-layout">
+        <div class="session-toolbar">
+          <div class="session-target-meta">
+            <span class="live-indicator">LIVE</span>
+            <strong id="session-host-title">Remote Host</strong>
+            <span id="session-latency-badge" class="telemetry-pill">-- ms</span>
+            <span id="session-fps-badge" class="telemetry-pill">-- FPS</span>
+          </div>
+
+          <div class="session-controls">
+            <label class="toolbar-select">
+              <span>จอภาพ</span>
+              <select id="session-display-select"></select>
+            </label>
+
+            <label class="toolbar-select">
+              <span>คุณภาพ</span>
+              <select id="session-quality-select">
+                <option value="high">คมชัดสูง (20 FPS / HQ)</option>
+                <option value="balanced" selected>สมดุล (15 FPS)</option>
+                <option value="saver">ประหยัดเน็ต WAN (8 FPS)</option>
+              </select>
+            </label>
+
+            <button id="btn-drawer-files" class="btn btn-toolbar" type="button">รับ-ส่งไฟล์</button>
+            <button id="btn-drawer-terminal" class="btn btn-toolbar" type="button">Terminal</button>
+            <button id="btn-drawer-clipboard" class="btn btn-toolbar" type="button">Clipboard &amp; แชท</button>
+            <button id="btn-fullscreen" class="btn btn-toolbar" type="button">เต็มจอ</button>
+            <button id="btn-disconnect" class="btn btn-danger" type="button">ตัดการเชื่อมต่อ</button>
+          </div>
+        </div>
+
+        <div class="session-stage-wrap">
+          <div id="remote-stage" class="remote-stage" tabindex="0" aria-label="Remote Desktop Canvas">
+            <canvas id="remote-canvas" width="1280" height="720"></canvas>
+            <div id="session-overlay-msg" class="stage-overlay hidden">กำลังรอเฟรมภาพแรก...</div>
+          </div>
+
+          <!-- Side Utility Drawer (Files / Terminal / Clipboard & Chat) -->
+          <aside id="session-drawer" class="session-drawer hidden">
+            <div class="drawer-header">
+              <h3 id="drawer-title">เครื่องมือรีโมท</h3>
+              <button id="btn-close-drawer" class="icon-action" type="button">ปิด</button>
+            </div>
+
+            <!-- Drawer Tab: File Manager -->
+            <div id="drawer-tab-files" class="drawer-body hidden">
+              <div class="file-path-bar">
+                <input id="remote-path-input" type="text" placeholder="/home/user" />
+                <button id="btn-browse-path" class="btn btn-secondary btn-sm" type="button">เปิด</button>
+                <button id="btn-parent-path" class="btn btn-ghost btn-sm" type="button">ขึ้น 1 ระดับ</button>
+              </div>
+
+              <div class="upload-bar">
+                <label class="btn btn-primary btn-sm upload-label">
+                  <span>อัปโหลดไฟล์ไปเครื่องปลายทาง</span>
+                  <input id="file-upload-input" type="file" hidden />
+                </label>
+                <span id="file-transfer-status" class="transfer-hint"></span>
+              </div>
+
+              <div id="remote-file-list" class="file-list"></div>
+            </div>
+
+            <!-- Drawer Tab: Remote Terminal -->
+            <div id="drawer-tab-terminal" class="drawer-body hidden">
+              <pre id="terminal-output" class="terminal-screen">พร้อมรันคำสั่งบนเครื่องปลายทาง...\n</pre>
+              <form id="terminal-form" class="terminal-input-bar">
+                <input id="terminal-cmd-input" type="text" placeholder="พิมพ์คำสั่ง เช่น uname -a หรือ ls -la" autocomplete="off" />
+                <button class="btn btn-primary btn-sm" type="submit">รัน</button>
+              </form>
+            </div>
+
+            <!-- Drawer Tab: Clipboard & Operator Chat -->
+            <div id="drawer-tab-clipboard" class="drawer-body hidden">
+              <div class="clip-group">
+                <label for="clipboard-sync-text">ส่งข้อความเข้า Clipboard เครื่องปลายทาง</label>
+                <textarea id="clipboard-sync-text" rows="3" placeholder="วางข้อความที่ต้องการส่งไป Clipboard ปลายทาง..."></textarea>
+                <button id="btn-push-clipboard" class="btn btn-secondary btn-sm" type="button">ซิงค์ Clipboard</button>
+              </div>
+
+              <hr class="divider" />
+
+              <div class="chat-group">
+                <label>ข้อความด่วนระหว่างผู้ควบคุมและปลายทาง</label>
+                <div id="chat-log" class="chat-log"></div>
+                <form id="chat-form" class="terminal-input-bar">
+                  <input id="chat-input" type="text" placeholder="พิมพ์ข้อความ..." autocomplete="off" />
+                  <button class="btn btn-primary btn-sm" type="submit">ส่ง</button>
+                </form>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Security, Permissions, WAN Relay & Audit Logs -->
+      <section id="view-settings" class="view-panel">
+        <header class="page-header">
+          <div>
+            <h1>ตั้งค่าความปลอดภัย เครือข่าย และสิทธิ์การเข้าถึง</h1>
+            <p class="subtitle">กำหนดรหัสผ่านถาวร (Unattended Access), เซิร์ฟเวอร์ตัวกลางข้ามเครือข่าย (WAN Relay) และตรวจสอบประวัติการเข้าใช้งาน</p>
+          </div>
+        </header>
+
+        <div class="settings-columns">
+          <form id="settings-form" class="pane">
+            <h2>ข้อมูลเครื่อง &amp; WAN Relay นอกเครือข่าย</h2>
+
+            <div class="form-group">
+              <label for="setting-alias">ชื่อเรียกเครื่องนี้ (Device Alias)</label>
+              <input id="setting-alias" type="text" required />
+            </div>
+
+            <div class="form-group">
+              <label for="setting-relay-url">WAN Relay Server URL (สำหรับรีโมทข้ามอินเทอร์เน็ต)</label>
+              <input id="setting-relay-url" type="text" placeholder="เช่น ws://your-vps-ip:7090 หรือ wss://relay.example.com" />
+              <small class="field-help">ทุกโปรแกรม AI-Remote มี Relay Server ในตัว สามารถชี้ไปยัง IP เซิร์ฟเวอร์กลางของคุณเพื่อให้เครื่องนอกวง LAN มองเห็นกันด้วยรหัส 9 หลักได้ทันที</small>
+            </div>
+
+            <h3>สิทธิ์ที่อนุญาตเมื่อมีคนรีโมทเข้ามาเครื่องนี้</h3>
+            <div class="perm-checks">
+              <label class="check-row">
+                <input id="perm-control" type="checkbox" checked />
+                <span>อนุญาตให้ควบคุมเมาส์และคีย์บอร์ด (ปิดไว้หากต้องการโหมดดูจออย่างเดียว)</span>
+              </label>
+              <label class="check-row">
+                <input id="perm-files" type="checkbox" checked />
+                <span>อนุญาตให้เปิดดูและรับ-ส่งไฟล์</span>
+              </label>
+              <label class="check-row">
+                <input id="perm-terminal" type="checkbox" checked />
+                <span>อนุญาตให้ใช้งาน Remote Terminal</span>
+              </label>
+              <label class="check-row">
+                <input id="perm-clipboard" type="checkbox" checked />
+                <span>อนุญาตให้ซิงค์ข้อความ Clipboard</span>
+              </label>
+            </div>
+
+            <button class="btn btn-primary" type="submit">บันทึกการตั้งค่า</button>
+            <span id="settings-save-feedback" class="save-feedback"></span>
+          </form>
+
+          <div class="settings-right-stack">
+            <form id="password-form" class="pane">
+              <h2>รหัสผ่านถาวร (Unattended Access)</h2>
+              <p class="pane-desc">ตั้งรหัสผ่านส่วนตัวเพื่อให้คุณรีโมทเข้าเครื่องนี้จากที่ไหนก็ได้โดยไม่ต้องมีคนคอยอ่านรหัส PIN หน้าจอ (เว้นว่างเพื่อยกเลิก)</p>
+              <div class="form-group">
+                <label for="setting-permanent-pass">รหัสผ่านถาวรใหม่</label>
+                <input id="setting-permanent-pass" type="password" placeholder="ตั้งรหัสผ่านอย่างน้อย 6 ตัวอักษร (หรือเว้นว่างเพื่อปิด)" />
+              </div>
+              <button class="btn btn-secondary" type="submit">อัปเดตรหัสผ่านถาวร</button>
+              <span id="password-save-feedback" class="save-feedback"></span>
+            </form>
+
+            <div class="pane">
+              <h2>ประวัติการเชื่อมต่อล่าสุด (Security Audit Log)</h2>
+              <div id="audit-log-list" class="audit-list">
+                <p class="empty-hint">ยังไม่มีประวัติการเชื่อมต่อ</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

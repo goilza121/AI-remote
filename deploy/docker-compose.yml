@@ -1,0 +1,14 @@
+services:
+  ai-remote-relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.relay
+    container_name: ai-remote-relay
+    restart: unless-stopped
+    ports:
+      - "7090:7090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7090/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

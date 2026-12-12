@@ -1,0 +1,13 @@
+[Unit]
+Description=AI-Remote Unified Remote Desktop Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ai-remote --no-open --port 7080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
