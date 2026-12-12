@@ -141,6 +141,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download All OS Packages
         uses: actions/download-artifact@v4
         with:
@@ -163,6 +166,7 @@ jobs:
           gh release delete latest-build --cleanup-tag --yes || true
           gh release create latest-build \
             release-stage/* \
+            --target "${GITHUB_SHA}" \
             --title "AI-Remote v0.3.0 Native Desktop (${SHORT_SHA})" \
             --notes "${NOTES}"
 
