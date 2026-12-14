@@ -102,14 +102,15 @@ type DisplayInfo struct {
 
 // HostStatus summarizes the host machine identity and display layout.
 type HostStatus struct {
-	DeviceID   string        `json:"device_id"`
-	Hostname   string        `json:"hostname"`
-	OS         string        `json:"os"`
-	Arch       string        `json:"arch"`
-	LocalIPs   []string      `json:"local_ips"`
-	ListenPort int           `json:"listen_port"`
-	Displays   []DisplayInfo `json:"displays"`
-	CaptureMode string       `json:"capture_mode"`
+	DeviceID    string        `json:"device_id"`
+	Hostname    string        `json:"hostname"`
+	Version     string        `json:"version,omitempty"`
+	OS          string        `json:"os"`
+	Arch        string        `json:"arch"`
+	LocalIPs    []string      `json:"local_ips"`
+	ListenPort  int           `json:"listen_port"`
+	Displays    []DisplayInfo `json:"displays"`
+	CaptureMode string        `json:"capture_mode"`
 }
 
 // ScreenConfig updates streaming quality, FPS, and active monitor.

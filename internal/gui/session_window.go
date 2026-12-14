@@ -263,9 +263,14 @@ type RemoteSessionWindow struct {
 }
 
 func openRemoteSessionWindow(fyneApp fyne.App, secConn *crypto.SecureConn, authResp protocol.AuthResponse, routeLabel string, myAlias string) *RemoteSessionWindow {
-	title := fmt.Sprintf("AI-Remote — %s (%s)  |  E2EE %s  [%s]",
+	hostVer := authResp.Host.Version
+	if hostVer == "" {
+		hostVer = "0.3.0-old"
+	}
+	title := fmt.Sprintf("AI-Remote — %s (%s) [Host v%s]  |  E2EE %s  [%s]",
 		authResp.Host.Hostname,
 		auth.FormatID(authResp.Host.DeviceID),
+		hostVer,
 		authResp.E2EEFingerprint,
 		routeLabel,
 	)

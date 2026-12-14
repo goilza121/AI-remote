@@ -587,8 +587,9 @@ func (da *DesktopApp) refreshUIState() {
 		}
 		da.myPINText.Refresh()
 
-		da.hostMetaLbl.SetText(fmt.Sprintf("ชื่อเครื่อง: %s (%s/%s)\nLAN IP: %s  |  รหัสผ่านถาวร: %s",
-			cfg.Alias, runtime.GOOS, runtime.GOARCH, ipDisplay, unattendedTxt))
+		meta := da.node.Updater().Meta()
+		da.hostMetaLbl.SetText(fmt.Sprintf("เวอร์ชัน: v%s (%s)  |  %s\nLAN IP: %s  |  รหัสผ่านถาวร: %s",
+			meta.Version, meta.Commit, cfg.Alias, ipDisplay, unattendedTxt))
 
 		da.netStatusLbl.SetText(fmt.Sprintf("● LAN พร้อม  |  %s\n[E2EE] X25519 + AES-256-GCM", wanTxt))
 

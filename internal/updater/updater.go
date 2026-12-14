@@ -467,7 +467,18 @@ func cleanOldExecutableBackup() {
 }
 
 func restartSelf(exePath string) {
-	cmd := exec.Command(exePath, os.Args[1:]...)
+	args := append([]string{}, os.Args[1:]...)
+	hasWait := false
+	for _, a := range args {
+		if a == "--wait-restart" || a == "-wait-restart" {
+			hasWait = true
+			break
+		}
+	}
+	if !hasWait {
+		args = append(args, "--wait-restart")
+	}
+	cmd := exec.Command(exePath, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	_ = cmd.Start()

@@ -480,6 +480,7 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 	hostInfo := protocol.HostStatus{
 		DeviceID:    auth.CleanID(cfg.DeviceID),
 		Hostname:    cfg.Alias,
+		Version:     n.updateSvc.Meta().Version,
 		OS:          runtime.GOOS,
 		Arch:        runtime.GOARCH,
 		LocalIPs:    auth.LocalIPv4Addresses(),

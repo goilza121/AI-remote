@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,7 +22,7 @@ import (
 )
 
 var (
-	Version = "0.3.1"
+	Version = "0.3.2"
 	Commit  = "dev"
 )
 
@@ -32,8 +33,9 @@ func main() {
 	relayURL := flag.String("relay", "", "Default WAN Relay Server URL (e.g. ws://relay-host:7090)")
 	discoveryPort := flag.Int("discovery-port", discovery.DefaultDiscoveryPort, "UDP port for automatic LAN discovery")
 	headless := flag.Bool("headless", false, "Run as background Host daemon without opening the Native Desktop GUI")
-	enableWebUI := flag.Bool("web-ui", false, "Also serve localhost fallback Web UI on 127.0.0.1 (disabled by default in Native Desktop mode)")
+	enableWebUI := flag.Bool("web-ui", false, "Also serve localhost fallback Web UI on 127.0.0.1")
 	noOpenLegacy := flag.Bool("no-open", false, "Alias kept for seamless auto-update restart compatibility")
+	waitRestart := flag.Bool("wait-restart", false, "Wait briefly for previous instance to exit during self-update")
 	forceVirtual := flag.Bool("virtual-screen", false, "Force interactive virtual desktop capture (useful for headless testing)")
 	showVersion := flag.Bool("version", false, "Print AI-Remote version and exit")
 	flag.Parse()
@@ -44,6 +46,13 @@ func main() {
 		fmt.Printf("AI-Remote Native Desktop %s (commit %s, %s/%s)\n", Version, Commit, runtime.GOOS, runtime.GOARCH)
 		return
 	}
+
+	if *waitRestart {
+		time.Sleep(850 * time.Millisecond)
+	}
+
+	// Ensure no older background/tray v0.3.0 instance stays alive holding port 7080!
+	terminateOtherInstances(*port)
 
 	authMgr, err := auth.LoadOrCreate(*configDir, *relayURL)
 	if err != nil {
@@ -78,17 +87,31 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Automatically fall back to headless daemon mode only on Linux servers with no X11/Wayland display attached
+	// Bind listener with automatic retry so port 7080 is guaranteed to belong to THIS new process
+	var ln net.Listener
+	for attempt := 0; attempt < 15; attempt++ {
+		ln, err = net.Listen("tcp", listenAddr)
+		if err == nil {
+			break
+		}
+		terminateOtherInstances(*port)
+		time.Sleep(250 * time.Millisecond)
+	}
+
 	runHeadless := *headless
 	if !runHeadless && runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 		runHeadless = true
 	}
 
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("Host listener warning on %s: %v", listenAddr, err)
-		}
-	}()
+	if ln != nil {
+		go func() {
+			if sErr := srv.Serve(ln); sErr != nil && sErr != http.ErrServerClosed {
+				log.Printf("Host server error on %s: %v", listenAddr, sErr)
+			}
+		}()
+	} else {
+		log.Printf("Could not bind %s after retries: %v", listenAddr, err)
+	}
 
 	if runHeadless {
 		cfg := authMgr.GetConfig()
@@ -96,7 +119,6 @@ func main() {
 			Version, Commit, auth.FormatID(cfg.DeviceID), cfg.SessionPIN)
 		<-ctx.Done()
 	} else {
-		// Launch pure Native Desktop GUI (OpenGL window + System Tray, zero browser/website needed!)
 		gui.Run(ctx, node)
 	}
 
