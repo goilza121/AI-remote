@@ -37,6 +37,11 @@ type Engine struct {
 	deviceID string
 	virtual  *VirtualState
 	forceSim bool
+	hwOnce   sync.Once
+	hwSpec   protocol.HardwareSpec
+	capMu    sync.Mutex
+	rawBuf   *image.RGBA
+	scaleBuf *image.RGBA
 }
 
 // NewEngine creates a screen capture engine.
@@ -167,18 +172,16 @@ func safeNumActiveDisplays() (n int) {
 	return screenshot.NumActiveDisplays()
 }
 
-// CaptureJPEG captures a display frame, scales it if maxWidth > 0, and encodes it as JPEG.
-func (e *Engine) CaptureJPEG(displayIdx int, quality int, maxWidth int) ([]byte, int, int, error) {
-	if quality < 25 {
-		quality = 25
-	} else if quality > 95 {
-		quality = 95
-	}
+// CaptureRawRGBA captures a raw RGBA frame (reusing internal buffers) and scales it if maxWidth > 0.
+func (e *Engine) CaptureRawRGBA(displayIdx int, maxWidth int) (*image.RGBA, error) {
+	e.capMu.Lock()
+	defer e.capMu.Unlock()
 
 	var img *image.RGBA
 	if !e.forceSim && hasDisplayEnvironment() {
-		captured, err := safeCaptureDisplay(displayIdx)
+		captured, err := safeCaptureDisplay(displayIdx, e.rawBuf)
 		if err == nil && captured != nil {
+			e.rawBuf = captured
 			img = captured
 		}
 	}
@@ -189,53 +192,95 @@ func (e *Engine) CaptureJPEG(displayIdx int, quality int, maxWidth int) ([]byte,
 
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
-	var finalImg image.Image = img
 	if maxWidth > 0 && w > maxWidth && maxWidth >= 320 {
 		newW := maxWidth
 		newH := (h * maxWidth) / w
-		finalImg = resizeNearest(img, newW, newH)
-		w, h = newW, newH
+		e.scaleBuf = resizeNearestReuse(img, e.scaleBuf, newW, newH)
+		return e.scaleBuf, nil
 	}
-
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, finalImg, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, 0, 0, err
-	}
-	return buf.Bytes(), w, h, nil
+	return img, nil
 }
 
-func safeCaptureDisplay(idx int) (img *image.RGBA, err error) {
+// CaptureJPEG captures a display frame, scales it if maxWidth > 0, and encodes it as a standalone full JPEG.
+func (e *Engine) CaptureJPEG(displayIdx int, quality int, maxWidth int) ([]byte, int, int, error) {
+	if quality < 25 {
+		quality = 25
+	} else if quality > 95 {
+		quality = 95
+	}
+
+	rawImg, err := e.CaptureRawRGBA(displayIdx, maxWidth)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	b := rawImg.Bounds()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, rawImg, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, 0, 0, err
+	}
+	return buf.Bytes(), b.Dx(), b.Dy(), nil
+}
+
+func safeCaptureDisplay(idx int, reuse *image.RGBA) (img *image.RGBA, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("display capture panic: %v", r)
 		}
 	}()
-	n := screenshot.NumActiveDisplays()
-	if n <= 0 {
-		return nil, fmt.Errorf("no physical display available")
-	}
-	if idx < 0 || idx >= n {
-		idx = 0
-	}
-	bounds := screenshot.GetDisplayBounds(idx)
-	return screenshot.CaptureRect(bounds)
+	return fastOSCaptureDisplay(idx, reuse)
 }
 
-func resizeNearest(src *image.RGBA, dstW, dstH int) *image.RGBA {
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+func resizeNearestReuse(src *image.RGBA, dst *image.RGBA, dstW, dstH int) *image.RGBA {
+	if dst == nil || dst.Bounds().Dx() != dstW || dst.Bounds().Dy() != dstH {
+		dst = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	}
 	srcB := src.Bounds()
 	srcW, srcH := srcB.Dx(), srcB.Dy()
-	for y := 0; y < dstH; y++ {
-		sy := srcB.Min.Y + (y*srcH)/dstH
-		srcRowOffset := (sy - src.Rect.Min.Y) * src.Stride
-		dstRowOffset := y * dst.Stride
-		for x := 0; x < dstW; x++ {
-			sx := srcB.Min.X + (x*srcW)/dstW
-			si := srcRowOffset + (sx-src.Rect.Min.X)*4
-			di := dstRowOffset + x*4
-			copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+
+	workers := runtime.NumCPU()
+	if workers > 4 {
+		workers = 4
+	} else if workers < 1 {
+		workers = 1
+	}
+
+	resizeRows := func(yStart, yEnd int) {
+		for y := yStart; y < yEnd; y++ {
+			sy := srcB.Min.Y + (y*srcH)/dstH
+			srcRowOffset := (sy - src.Rect.Min.Y) * src.Stride
+			dstRowOffset := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := srcB.Min.X + (x*srcW)/dstW
+				si := srcRowOffset + (sx-src.Rect.Min.X)*4
+				di := dstRowOffset + x*4
+				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			}
 		}
 	}
+
+	if workers == 1 || dstH < 120 {
+		resizeRows(0, dstH)
+		return dst
+	}
+
+	var wg sync.WaitGroup
+	rowsPerWorker := (dstH + workers - 1) / workers
+	for k := 0; k < workers; k++ {
+		y0 := k * rowsPerWorker
+		if y0 >= dstH {
+			break
+		}
+		y1 := y0 + rowsPerWorker
+		if y1 > dstH {
+			y1 = dstH
+		}
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			resizeRows(a, b)
+		}(y0, y1)
+	}
+	wg.Wait()
 	return dst
 }
 

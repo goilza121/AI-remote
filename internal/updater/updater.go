@@ -294,13 +294,18 @@ func (s *Service) Apply(autoRestart bool) (ApplyResult, error) {
 		return ApplyResult{}, fmt.Errorf("chmod new binary: %w", err)
 	}
 
-	// Atomic executable replacement (Windows locks running .exe against overwrite, but allows renaming running .exe to .old!)
+	// Atomic executable replacement (Windows locks running .exe against overwrite, but allows renaming running .exe!)
 	backupPath := exePath + ".old"
-	_ = os.Remove(backupPath)
+	if err := os.Remove(backupPath); err != nil && os.IsExist(err) {
+		backupPath = fmt.Sprintf("%s.%d.old", exePath, time.Now().Unix())
+	} else if _, statErr := os.Stat(backupPath); statErr == nil {
+		// Still present (e.g. locked by an old background instance on Windows) -> use unique backup name!
+		backupPath = fmt.Sprintf("%s.%d.old", exePath, time.Now().Unix())
+	}
 
 	if err := os.Rename(exePath, backupPath); err != nil {
 		_ = os.Remove(tmpFile)
-		return ApplyResult{}, fmt.Errorf("ไม่มีสิทธิ์เขียนทับไฟล์โปรแกรม (%s) — หากติดตั้งใน /usr/bin กรุณารันด้วยสิทธิ์ผู้ดูแลระบบ: %w", exePath, err)
+		return ApplyResult{}, fmt.Errorf("ไม่มีสิทธิ์เขียนทับไฟล์โปรแกรม (%s) — กรุณาคลิกขวาเลือก Run as administrator: %w", exePath, err)
 	}
 
 	if err := os.Rename(tmpFile, exePath); err != nil {

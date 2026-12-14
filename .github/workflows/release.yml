@@ -29,7 +29,7 @@ jobs:
 
       - name: Build Linux Native Desktop Binary & .deb Installer
         run: |
-          VERSION="0.3.2"
+          VERSION="0.4.0"
           SHORT_SHA="${GITHUB_SHA::7}"
           LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${SHORT_SHA}"
           mkdir -p dist
@@ -66,7 +66,7 @@ jobs:
           name: pkg-linux
           path: |
             dist/ai-remote-linux-amd64
-            dist/ai-remote_0.3.2_amd64.deb
+            dist/ai-remote_0.4.0_amd64.deb
 
   build-windows:
     runs-on: windows-latest
@@ -82,7 +82,7 @@ jobs:
       - name: Build Windows x64 Pure Native Desktop GUI (.exe without console)
         shell: bash
         run: |
-          VERSION="0.3.2"
+          VERSION="0.4.0"
           SHORT_SHA="${GITHUB_SHA::7}"
           mkdir -p dist/AI-Remote-Windows-x64
           CGO_ENABLED=1 GOOS=windows GOARCH=amd64 go build \
@@ -103,7 +103,7 @@ jobs:
           name: pkg-windows
           path: |
             dist/ai-remote-windows-amd64.exe
-            dist/AI-Remote-Windows-Setup-0.3.2-x64.zip
+            dist/AI-Remote-Windows-Setup-0.4.0-x64.zip
 
   build-macos:
     runs-on: macos-latest
@@ -118,7 +118,7 @@ jobs:
 
       - name: Build macOS Apple Silicon Native Desktop GUI
         run: |
-          VERSION="0.3.2"
+          VERSION="0.4.0"
           SHORT_SHA="${GITHUB_SHA::7}"
           mkdir -p dist
           CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build \
@@ -132,7 +132,7 @@ jobs:
           name: pkg-macos
           path: |
             dist/ai-remote-macos-arm64
-            dist/AI-Remote-macOS-0.3.2-arm64.tar.gz
+            dist/AI-Remote-macOS-0.4.0-arm64.tar.gz
 
   publish-release:
     needs: [build-linux, build-windows, build-macos]
@@ -162,12 +162,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="AI-Remote v0.3.2 Pure Native Desktop GUI (AnyDesk-style, Embedded Thai Font, System Tray, X25519+AES-256-GCM E2EE) — commit: ${SHORT_SHA}"
+          NOTES="AI-Remote v0.4.0 Pure Native Desktop GUI (AnyDesk-style, Embedded Thai Font, System Tray, X25519+AES-256-GCM E2EE) — commit: ${SHORT_SHA}"
           gh release delete latest-build --cleanup-tag --yes || true
           gh release create latest-build \
             release-stage/* \
             --target "${GITHUB_SHA}" \
-            --title "AI-Remote v0.3.2 Native Desktop (${SHORT_SHA})" \
+            --title "AI-Remote v0.4.0 Native Desktop (${SHORT_SHA})" \
             --notes "${NOTES}"
 
       - name: Publish GitHub Release on Version Tag

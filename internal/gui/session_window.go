@@ -3,10 +3,12 @@ package gui
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"io"
 	"os"
@@ -23,16 +25,22 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/widget"
 	"github.com/goilza121/AI-remote/internal/auth"
+	"github.com/goilza121/AI-remote/internal/capture"
 	"github.com/goilza121/AI-remote/internal/crypto"
 	"github.com/goilza121/AI-remote/internal/protocol"
 	"github.com/gorilla/websocket"
 )
 
-// remoteScreenWidget renders live decoded JPEG frames directly onto Fyne's OpenGL canvas
-// and captures hover, left/right mouse buttons, wheel scroll, and keyboard input natively.
+// remoteScreenWidget renders live decoded full & delta JPEG frames onto Fyne's OpenGL canvas
+// using lock-safe double buffering for tear-free 60 FPS playback.
 type remoteScreenWidget struct {
 	widget.BaseWidget
 	img          *canvas.Image
+	fbMu         sync.Mutex
+	frontBuf     *image.RGBA
+	backBuf      *image.RGBA
+	fbW          int
+	fbH          int
 	onMouseMove  func(normX, normY float64)
 	onMouseBtn   func(normX, normY float64, btn, action string)
 	onScroll     func(dx, dy int)
@@ -42,21 +50,28 @@ type remoteScreenWidget struct {
 }
 
 var (
-	_ desktop.Hoverable = (*remoteScreenWidget)(nil)
-	_ desktop.Mouseable = (*remoteScreenWidget)(nil)
-	_ fyne.Focusable    = (*remoteScreenWidget)(nil)
-	_ fyne.Scrollable   = (*remoteScreenWidget)(nil)
-	_ fyne.Tappable     = (*remoteScreenWidget)(nil)
+	_ desktop.Hoverable      = (*remoteScreenWidget)(nil)
+	_ desktop.Mouseable      = (*remoteScreenWidget)(nil)
+	_ fyne.Focusable         = (*remoteScreenWidget)(nil)
+	_ fyne.Scrollable        = (*remoteScreenWidget)(nil)
+	_ fyne.Tappable          = (*remoteScreenWidget)(nil)
 	_ fyne.SecondaryTappable = (*remoteScreenWidget)(nil)
 )
 
 func newRemoteScreenWidget() *remoteScreenWidget {
-	placeholder := image.NewRGBA(image.Rect(0, 0, 1280, 720))
-	cImg := canvas.NewImageFromImage(placeholder)
+	front := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	back := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	cImg := canvas.NewImageFromImage(front)
 	cImg.FillMode = canvas.ImageFillContain
 	cImg.ScaleMode = canvas.ImageScaleFastest
 
-	w := &remoteScreenWidget{img: cImg}
+	w := &remoteScreenWidget{
+		img:      cImg,
+		frontBuf: front,
+		backBuf:  back,
+		fbW:      1280,
+		fbH:      720,
+	}
 	w.ExtendBaseWidget(w)
 	return w
 }
@@ -66,9 +81,48 @@ func (w *remoteScreenWidget) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(container.NewStack(bg, w.img))
 }
 
-func (w *remoteScreenWidget) SetFrame(decoded image.Image) {
-	w.img.Image = decoded
+func (w *remoteScreenWidget) ensureBuffersLocked(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if w.fbW == width && w.fbH == height && w.frontBuf != nil && w.backBuf != nil {
+		return
+	}
+	w.frontBuf = image.NewRGBA(image.Rect(0, 0, width, height))
+	w.backBuf = image.NewRGBA(image.Rect(0, 0, width, height))
+	w.fbW = width
+	w.fbH = height
+}
+
+func (w *remoteScreenWidget) ApplyFullFrame(decoded image.Image) {
+	b := decoded.Bounds()
+	fw, fh := b.Dx(), b.Dy()
+	w.fbMu.Lock()
+	w.ensureBuffersLocked(fw, fh)
+	draw.Draw(w.backBuf, image.Rect(0, 0, fw, fh), decoded, b.Min, draw.Src)
+	copy(w.frontBuf.Pix, w.backBuf.Pix)
+	w.fbFrontSwapLocked()
+	w.fbMu.Unlock()
 	w.img.Refresh()
+}
+
+func (w *remoteScreenWidget) ApplyDeltaPatch(fullW, fullH int, targetRect image.Rectangle, patch image.Image) {
+	w.fbMu.Lock()
+	w.ensureBuffersLocked(fullW, fullH)
+	// Start from latest frontBuf contents, paint dirty patch onto backBuf, then swap
+	copy(w.backBuf.Pix, w.frontBuf.Pix)
+	clipped := targetRect.Intersect(image.Rect(0, 0, fullW, fullH))
+	if !clipped.Empty() {
+		draw.Draw(w.backBuf, clipped, patch, patch.Bounds().Min, draw.Src)
+	}
+	w.fbFrontSwapLocked()
+	w.fbMu.Unlock()
+	w.img.Refresh()
+}
+
+func (w *remoteScreenWidget) fbFrontSwapLocked() {
+	w.frontBuf, w.backBuf = w.backBuf, w.frontBuf
+	w.img.Image = w.frontBuf
 }
 
 func (w *remoteScreenWidget) normCoords(pos fyne.Position) (float64, float64) {
@@ -76,12 +130,10 @@ func (w *remoteScreenWidget) normCoords(pos fyne.Position) (float64, float64) {
 	if sz.Width <= 0 || sz.Height <= 0 {
 		return 0.5, 0.5
 	}
-	imgBounds := image.Rect(0, 0, 1280, 720)
-	if w.img.Image != nil {
-		imgBounds = w.img.Image.Bounds()
-	}
-	iw := float32(imgBounds.Dx())
-	ih := float32(imgBounds.Dy())
+	w.fbMu.Lock()
+	iw := float32(w.fbW)
+	ih := float32(w.fbH)
+	w.fbMu.Unlock()
 	if iw <= 0 || ih <= 0 {
 		return 0.5, 0.5
 	}
@@ -247,6 +299,8 @@ type RemoteSessionWindow struct {
 	screenWidget  *remoteScreenWidget
 	telemetryLbl  *widget.Label
 	framesCount   atomic.Int64
+	targetFPS     atomic.Int64
+	hwBadgeText   string
 
 	// Drawer / Utility state
 	drawerBox     *fyne.Container
@@ -267,25 +321,40 @@ func openRemoteSessionWindow(fyneApp fyne.App, secConn *crypto.SecureConn, authR
 	if hostVer == "" {
 		hostVer = "0.3.0-old"
 	}
-	title := fmt.Sprintf("AI-Remote — %s (%s) [Host v%s]  |  E2EE %s  [%s]",
+	hw := authResp.Host.Hardware
+	recFPS := hw.RecommendedFPS
+	if recFPS <= 0 {
+		recFPS = 30
+	}
+	hwBadge := fmt.Sprintf("Auto %d FPS", recFPS)
+	if hw.CPUCores > 0 && hw.TotalRAMGB > 0 {
+		hwBadge = fmt.Sprintf("%d Cores/%.1fGB -> %d FPS", hw.CPUCores, hw.TotalRAMGB, recFPS)
+	} else if hw.CPUCores > 0 {
+		hwBadge = fmt.Sprintf("%d Cores -> %d FPS", hw.CPUCores, recFPS)
+	}
+
+	title := fmt.Sprintf("AI-Remote — %s (%s) [Host v%s | %s]  |  E2EE %s  [%s]",
 		authResp.Host.Hostname,
 		auth.FormatID(authResp.Host.DeviceID),
 		hostVer,
+		hwBadge,
 		authResp.E2EEFingerprint,
 		routeLabel,
 	)
 	win := fyneApp.NewWindow(title)
 	win.SetIcon(AppIcon())
-	win.Resize(fyne.NewSize(1220, 780))
+	win.Resize(fyne.NewSize(1240, 790))
 
 	sw := &RemoteSessionWindow{
-		fyneApp:    fyneApp,
-		win:        win,
-		secConn:    secConn,
-		authResp:   authResp,
-		routeLabel: routeLabel,
-		myAlias:    myAlias,
+		fyneApp:     fyneApp,
+		win:         win,
+		secConn:     secConn,
+		authResp:    authResp,
+		routeLabel:  routeLabel,
+		myAlias:     myAlias,
+		hwBadgeText: hwBadge,
 	}
+	sw.targetFPS.Store(int64(recFPS))
 	sw.buildUI()
 	go sw.readLoop()
 	go sw.telemetryLoop()
@@ -352,8 +421,8 @@ func (sw *RemoteSessionWindow) buildUI() {
 		})
 	}
 
-	// Top AnyDesk-style Compact Control Bar
-	e2eeText := fmt.Sprintf("[E2EE] E2EE %s  •  -- ms  •  -- FPS", sw.authResp.E2EEFingerprint)
+	// Top AnyDesk-style Compact Control Bar showing E2EE, Latency, Live FPS, and Host Hardware Tier
+	e2eeText := fmt.Sprintf("[E2EE] %s  •  -- ms  •  พร้อม (%s)", sw.authResp.E2EEFingerprint, sw.hwBadgeText)
 	sw.telemetryLbl = widget.NewLabelWithStyle(e2eeText, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 
 	displayOpts := make([]string, 0, len(sw.authResp.Host.Displays))
@@ -366,7 +435,36 @@ func (sw *RemoteSessionWindow) buildUI() {
 	displaySelect := widget.NewSelect(displayOpts, nil)
 	displaySelect.Selected = displayOpts[0]
 
-	qualityOpts := []string{"สมดุล (15 FPS)", "คมชัดสูง (20 FPS / HQ)", "ประหยัดเน็ต (8 FPS)"}
+	// Adapt FPS menu automatically to the remote Host's evaluated hardware spec (60 FPS if capable, 30 FPS if lower-spec)
+	hw := sw.authResp.Host.Hardware
+	capable60 := hw.Capable60FPS || hw.RecommendedFPS >= 60
+
+	type streamPreset struct {
+		label string
+		fps   int
+		qual  int
+		maxW  int
+	}
+	var presets []streamPreset
+	if capable60 {
+		presets = []streamPreset{
+			{label: "อัตโนมัติตามสเปก (60 FPS)", fps: 60, qual: 68, maxW: 1600},
+			{label: "ลื่นพิเศษคมชัดสูง (60 FPS / Full HD)", fps: 60, qual: 82, maxW: 1920},
+			{label: "สมดุล (30 FPS)", fps: 30, qual: 72, maxW: 1600},
+			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 52, maxW: 1152},
+		}
+	} else {
+		presets = []streamPreset{
+			{label: "อัตโนมัติตามสเปก (30 FPS)", fps: 30, qual: 68, maxW: 1440},
+			{label: "คมชัดมาตรฐาน (30 FPS / HQ)", fps: 30, qual: 80, maxW: 1600},
+			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 52, maxW: 1152},
+		}
+	}
+
+	qualityOpts := make([]string, 0, len(presets))
+	for _, p := range presets {
+		qualityOpts = append(qualityOpts, p.label)
+	}
 	qualitySelect := widget.NewSelect(qualityOpts, nil)
 	qualitySelect.Selected = qualityOpts[0]
 
@@ -379,22 +477,25 @@ func (sw *RemoteSessionWindow) buildUI() {
 			}
 		}
 		sw.displayIdx = idx
-		fps, qual, maxW := 15, 68, 1280
-		switch qualitySelect.Selected {
-		case qualityOpts[1]:
-			fps, qual, maxW = 20, 84, 1920
-		case qualityOpts[2]:
-			fps, qual, maxW = 8, 48, 1024
+		chosen := presets[0]
+		for _, p := range presets {
+			if p.label == qualitySelect.Selected {
+				chosen = p
+				break
+			}
 		}
+		sw.targetFPS.Store(int64(chosen.fps))
 		sw.sendEnvelope(protocol.MsgScreenConfig, protocol.ScreenConfig{
 			DisplayIndex: idx,
-			FPS:          fps,
-			Quality:      qual,
-			MaxWidth:     maxW,
+			FPS:          chosen.fps,
+			Quality:      chosen.qual,
+			MaxWidth:     chosen.maxW,
 		})
 	}
 	displaySelect.OnChanged = func(string) { pushStreamCfg() }
 	qualitySelect.OnChanged = func(string) { pushStreamCfg() }
+	// Apply evaluated hardware-based preset immediately upon connection
+	pushStreamCfg()
 
 	// Side Utility Drawer (Files / Terminal / Clipboard & Chat)
 	sw.drawerBox = sw.buildUtilityDrawer()
@@ -622,18 +723,35 @@ func (sw *RemoteSessionWindow) readLoop() {
 		}
 
 		if mt == websocket.BinaryMessage {
-			if len(data) <= 13 || data[0] != 0xA1 {
-				continue
+			if len(data) > 13 && data[0] == capture.FrameMagicFull {
+				decoded, err := jpeg.Decode(bytes.NewReader(data[13:]))
+				if err != nil {
+					continue
+				}
+				sw.framesCount.Add(1)
+				imgCopy := decoded
+				uiDo(func() {
+					sw.screenWidget.ApplyFullFrame(imgCopy)
+				})
+			} else if len(data) > 21 && data[0] == capture.FrameMagicDelta {
+				fullW := int(binary.BigEndian.Uint16(data[1:3]))
+				fullH := int(binary.BigEndian.Uint16(data[3:5]))
+				rx := int(binary.BigEndian.Uint16(data[5:7]))
+				ry := int(binary.BigEndian.Uint16(data[7:9]))
+				rw := int(binary.BigEndian.Uint16(data[9:11]))
+				rh := int(binary.BigEndian.Uint16(data[11:13]))
+
+				patch, err := jpeg.Decode(bytes.NewReader(data[21:]))
+				if err != nil {
+					continue
+				}
+				sw.framesCount.Add(1)
+				rect := image.Rect(rx, ry, rx+rw, ry+rh)
+				patchCopy := patch
+				uiDo(func() {
+					sw.screenWidget.ApplyDeltaPatch(fullW, fullH, rect, patchCopy)
+				})
 			}
-			decoded, err := jpeg.Decode(bytes.NewReader(data[13:]))
-			if err != nil {
-				continue
-			}
-			sw.framesCount.Add(1)
-			imgCopy := decoded
-			uiDo(func() {
-				sw.screenWidget.SetFrame(imgCopy)
-			})
 			continue
 		}
 
@@ -652,7 +770,16 @@ func (sw *RemoteSessionWindow) readLoop() {
 					rtt = 1
 				}
 				fps := sw.framesCount.Swap(0) * 1000 / 1500
-				txt := fmt.Sprintf("[E2EE] E2EE %s  •  %d ms  •  %d FPS", sw.authResp.E2EEFingerprint, rtt, fps)
+				tgt := sw.targetFPS.Load()
+				if fps > tgt && tgt > 0 {
+					fps = tgt
+				}
+				fpsDisplay := fmt.Sprintf("%d/%d FPS", fps, tgt)
+				if fps <= 3 {
+					fpsDisplay = fmt.Sprintf("ประหยัดภาพนิ่ง (พร้อม %d FPS)", tgt)
+				}
+				txt := fmt.Sprintf("[E2EE] %s  •  %d ms  •  %s  •  [%s]",
+					sw.authResp.E2EEFingerprint, rtt, fpsDisplay, sw.hwBadgeText)
 				uiDo(func() {
 					sw.telemetryLbl.SetText(txt)
 				})

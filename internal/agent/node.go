@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,8 +28,6 @@ import (
 	"github.com/goilza121/AI-remote/internal/updater"
 	"github.com/gorilla/websocket"
 )
-
-const binaryFrameMagic byte = 0xA1
 
 // Host socket accepts incoming peers over LAN/WAN (authenticated via E2EE + PIN + Brute-Force Limiter)
 var hostWSUpgrader = websocket.Upgrader{
@@ -477,6 +474,7 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 
 	sessionID := newSessionID()
 	displays, capMode := n.captureEng.Displays()
+	hwSpec := n.captureEng.HardwareProfile()
 	hostInfo := protocol.HostStatus{
 		DeviceID:    auth.CleanID(cfg.DeviceID),
 		Hostname:    cfg.Alias,
@@ -487,6 +485,7 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 		ListenPort:  n.listenPort,
 		Displays:    displays,
 		CaptureMode: capMode,
+		Hardware:    hwSpec,
 	}
 
 	err = sendEnvelope(protocol.MsgAuthResponse, protocol.AuthResponse{
@@ -528,7 +527,7 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 		PeerName:   authReq.ControllerName,
 		RemoteAddr: remoteAddr,
 		Status:     "connected",
-		Detail:     fmt.Sprintf("E2EE [%s] via %s", secConn.Fingerprint(), transport),
+		Detail:     fmt.Sprintf("E2EE [%s] via %s (%d FPS target)", secConn.Fingerprint(), transport, hwSpec.RecommendedFPS),
 	})
 
 	defer func() {
@@ -550,17 +549,92 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 		})
 	}()
 
+	// Default FPS automatically adapts to Host hardware spec (60 FPS on capable machines, 30 FPS on lower-spec machines)
+	defaultFPS := hwSpec.RecommendedFPS
+	if defaultFPS <= 0 {
+		defaultFPS = 30
+	}
+	maxAllowedFPS := hwSpec.MaxAllowedFPS
+	if maxAllowedFPS <= 0 {
+		maxAllowedFPS = 30
+	}
+
 	var streamCfgMu sync.RWMutex
+	var resetDeltaFlag atomic.Bool
 	streamCfg := protocol.ScreenConfig{
 		DisplayIndex: 0,
-		FPS:          15,
-		Quality:      68,
-		MaxWidth:     1280,
+		FPS:          defaultFPS,
+		Quality:      70,
+		MaxWidth:     1600,
 		Paused:       false,
 	}
 
-	// Encrypted binary JPEG screen streaming loop
+	type encodeSlot struct {
+		job    *capture.EncodeJob
+		packet []byte
+		err    error
+		done   chan struct{}
+	}
+
+	numEncWorkers := runtime.NumCPU()
+	if numEncWorkers > 3 {
+		numEncWorkers = 3
+	} else if numEncWorkers < 1 {
+		numEncWorkers = 1
+	}
+
+	workerCh := make(chan *encodeSlot, numEncWorkers)
+	sendQueue := make(chan *encodeSlot, numEncWorkers)
+
+	// Stage 2: Parallel Multi-Core JPEG Encoder Workers
+	for wIdx := 0; wIdx < numEncWorkers; wIdx++ {
+		go func() {
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case slot, ok := <-workerCh:
+					if !ok || slot == nil {
+						return
+					}
+					slot.packet, slot.err = slot.job.Encode()
+					close(slot.done)
+				}
+			}
+		}()
+	}
+
+	// Stage 3: Ordered Encrypted Network Sender (guarantees strict delta frame order & zero tearing)
 	go func() {
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case slot, ok := <-sendQueue:
+				if !ok || slot == nil {
+					return
+				}
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-slot.done:
+				}
+				if slot.err == nil && len(slot.packet) > 0 {
+					if wErr := secConn.WriteMessage(websocket.BinaryMessage, slot.packet); wErr != nil {
+						cancelSess()
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	// Stage 1: High-Precision 60/30 FPS Screen Capturer + Dirty-Region Delta Detector
+	go func() {
+		deltaTracker := capture.NewDeltaTracker()
+		lastDisp := 0
+		lastMaxW := 1600
+
 		for {
 			select {
 			case <-sessCtx.Done():
@@ -573,35 +647,59 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 			streamCfgMu.RUnlock()
 
 			fps := sc.FPS
+			if fps <= 0 {
+				fps = defaultFPS // 0 = Automatic based on Host Hardware Spec (60 or 30 FPS)
+			}
+			if fps > maxAllowedFPS {
+				fps = maxAllowedFPS // Hardware protection cap: 60 if capable, 30 if low-spec
+			}
 			if fps < 1 {
 				fps = 1
-			} else if fps > 30 {
-				fps = 30
 			}
-			interval := time.Duration(1000/fps) * time.Millisecond
+			interval := time.Second / time.Duration(fps)
 
-			if !sc.Paused {
-				start := time.Now()
-				jpg, w, h, err := n.captureEng.CaptureJPEG(sc.DisplayIndex, sc.Quality, sc.MaxWidth)
-				if err == nil && len(jpg) > 0 {
-					header := make([]byte, 13+len(jpg))
-					header[0] = binaryFrameMagic
-					binary.BigEndian.PutUint16(header[1:3], uint16(w))
-					binary.BigEndian.PutUint16(header[3:5], uint16(h))
-					binary.BigEndian.PutUint64(header[5:13], uint64(time.Now().UnixMilli()))
-					copy(header[13:], jpg)
+			if sc.Paused {
+				time.Sleep(150 * time.Millisecond)
+				continue
+			}
 
-					if wErr := secConn.WriteMessage(websocket.BinaryMessage, header); wErr != nil {
-						cancelSess()
+			// Backpressure guard: if network send queue is full, wait briefly instead of building laggy queued frames
+			if len(sendQueue) >= cap(sendQueue) {
+				time.Sleep(4 * time.Millisecond)
+				continue
+			}
+
+			start := time.Now()
+			if resetDeltaFlag.Swap(false) || sc.DisplayIndex != lastDisp || sc.MaxWidth != lastMaxW {
+				deltaTracker.Reset()
+				lastDisp = sc.DisplayIndex
+				lastMaxW = sc.MaxWidth
+			}
+
+			rawFrame, err := n.captureEng.CaptureRawRGBA(sc.DisplayIndex, sc.MaxWidth)
+			if err == nil && rawFrame != nil {
+				job := deltaTracker.PrepareJob(rawFrame, sc.Quality)
+				if job != nil {
+					slot := &encodeSlot{
+						job:  job,
+						done: make(chan struct{}),
+					}
+					select {
+					case <-sessCtx.Done():
 						return
+					case sendQueue <- slot:
+						select {
+						case <-sessCtx.Done():
+							return
+						case workerCh <- slot:
+						}
 					}
 				}
-				elapsed := time.Since(start)
-				if elapsed < interval {
-					time.Sleep(interval - elapsed)
-				}
-			} else {
-				time.Sleep(200 * time.Millisecond)
+			}
+
+			elapsed := time.Since(start)
+			if elapsed < interval {
+				time.Sleep(interval - elapsed)
 			}
 		}
 	}()
@@ -631,6 +729,7 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 				streamCfgMu.Lock()
 				streamCfg = next
 				streamCfgMu.Unlock()
+				resetDeltaFlag.Store(true)
 			}
 
 		case protocol.MsgMouseMove:

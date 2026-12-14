@@ -550,25 +550,25 @@
     }
   }
 
-  // Fast binary JPEG decoder onto HTML5 Canvas
+  // Fast ordered binary JPEG decoder (0xA1 Full Keyframe + 0xA2 Dirty-Region Delta Patch) onto HTML5 Canvas
   const canvas = el('remote-canvas');
   const ctx2d = canvas.getContext('2d');
-  let frameRenderBusy = false;
+  let renderChain = Promise.resolve();
 
-  async function renderBinaryScreenFrame(buffer) {
+  function renderBinaryScreenFrame(buffer) {
+    renderChain = renderChain.then(() => applyBinaryFrame(buffer)).catch(() => {});
+  }
+
+  async function applyBinaryFrame(buffer) {
     const view = new DataView(buffer);
-    if (view.byteLength <= 13 || view.getUint8(0) !== 0xa1) return;
+    if (view.byteLength <= 13) return;
+    const magic = view.getUint8(0);
 
-    const width = view.getUint16(1, false);
-    const height = view.getUint16(3, false);
-    state.frameCounter++;
-
-    if (frameRenderBusy) return;
-    frameRenderBusy = true;
-
-    try {
-      const jpegSlice = new Uint8Array(buffer, 13);
-      const blob = new Blob([jpegSlice], { type: 'image/jpeg' });
+    if (magic === 0xa1) {
+      const width = view.getUint16(1, false);
+      const height = view.getUint16(3, false);
+      state.frameCounter++;
+      const blob = new Blob([new Uint8Array(buffer, 13)], { type: 'image/jpeg' });
       const bitmap = await createImageBitmap(blob);
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
@@ -577,10 +577,21 @@
       ctx2d.drawImage(bitmap, 0, 0);
       bitmap.close();
       el('session-overlay-msg').classList.add('hidden');
-    } catch (_) {
-      // ignore corrupted frame
-    } finally {
-      frameRenderBusy = false;
+    } else if (magic === 0xa2 && view.byteLength > 21) {
+      const fullW = view.getUint16(1, false);
+      const fullH = view.getUint16(3, false);
+      const rx = view.getUint16(5, false);
+      const ry = view.getUint16(7, false);
+      state.frameCounter++;
+      const blob = new Blob([new Uint8Array(buffer, 21)], { type: 'image/jpeg' });
+      const bitmap = await createImageBitmap(blob);
+      if (canvas.width !== fullW || canvas.height !== fullH) {
+        canvas.width = fullW;
+        canvas.height = fullH;
+      }
+      ctx2d.drawImage(bitmap, rx, ry);
+      bitmap.close();
+      el('session-overlay-msg').classList.add('hidden');
     }
   }
 

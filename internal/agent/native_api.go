@@ -35,9 +35,14 @@ func (n *Node) RelayConnected() bool {
 	return n.relayOnline.Load()
 }
 
-// CaptureMode returns ("native" or "virtual") along with detected displays.
+// CaptureDisplays returns detected displays along with ("native" or "virtual") capture mode.
 func (n *Node) CaptureDisplays() ([]protocol.DisplayInfo, string) {
 	return n.captureEng.Displays()
+}
+
+// HardwareProfile returns this Host machine's evaluated CPU, RAM, and 60/30 FPS capability profile.
+func (n *Node) HardwareProfile() protocol.HardwareSpec {
+	return n.captureEng.HardwareProfile()
 }
 
 // ActiveSessions returns a snapshot of currently connected incoming remote controllers.

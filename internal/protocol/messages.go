@@ -100,7 +100,19 @@ type DisplayInfo struct {
 	Height int    `json:"height"`
 }
 
-// HostStatus summarizes the host machine identity and display layout.
+// HardwareSpec summarizes the remote Host's CPU, RAM, and benchmarked streaming capability.
+type HardwareSpec struct {
+	CPUModel         string  `json:"cpu_model"`
+	CPUCores         int     `json:"cpu_cores"`
+	TotalRAMGB       float64 `json:"total_ram_gb"`
+	BenchmarkFrameMs float64 `json:"benchmark_frame_ms"`
+	Capable60FPS     bool    `json:"capable_60fps"`
+	RecommendedFPS   int     `json:"recommended_fps"` // 60 if hardware is strong enough, 30 otherwise
+	MaxAllowedFPS    int     `json:"max_allowed_fps"` // 60 if capable, 30 if low-spec
+	TierSummary      string  `json:"tier_summary"`
+}
+
+// HostStatus summarizes the host machine identity, hardware capability, and display layout.
 type HostStatus struct {
 	DeviceID    string        `json:"device_id"`
 	Hostname    string        `json:"hostname"`
@@ -111,6 +123,7 @@ type HostStatus struct {
 	ListenPort  int           `json:"listen_port"`
 	Displays    []DisplayInfo `json:"displays"`
 	CaptureMode string        `json:"capture_mode"`
+	Hardware    HardwareSpec  `json:"hardware"`
 }
 
 // ScreenConfig updates streaming quality, FPS, and active monitor.
