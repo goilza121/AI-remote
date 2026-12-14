@@ -37,6 +37,7 @@ func Execute(req protocol.TermExecRequest) protocol.TermOutputResponse {
 		cmd = exec.CommandContext(ctx, shell, "-c", req.Command)
 	}
 	cmd.Dir = cwd
+	hideConsoleWindow(cmd)
 
 	var out bytes.Buffer
 	cmd.Stdout = &out

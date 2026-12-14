@@ -1,7 +1,6 @@
 package input
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -28,36 +27,49 @@ func NewInjector(capEng *capture.Engine) *Injector {
 	}
 }
 
-// MoveMouse moves the cursor to normalized [0..1] display coordinates.
-func (inj *Injector) MoveMouse(ev protocol.MouseMoveEvent) {
-	inj.captureEngine.Virtual().RecordVirtualMouse(ev.X, ev.Y, "", "move")
+func (inj *Injector) resolveDisplayCoords(normX, normY float64, displayIdx int) (int, int, bool) {
 	displays, mode := inj.captureEngine.Displays()
 	if mode != "native" || len(displays) == 0 {
+		return 0, 0, false
+	}
+	if displayIdx < 0 || displayIdx >= len(displays) {
+		displayIdx = 0
+	}
+	px := int(normX * float64(displays[displayIdx].Width))
+	py := int(normY * float64(displays[displayIdx].Height))
+	return px, py, true
+}
+
+// MoveMouse moves the cursor to normalized [0..1] display coordinates using direct native OS APIs (zero console spawning!).
+func (inj *Injector) MoveMouse(ev protocol.MouseMoveEvent) {
+	inj.captureEngine.Virtual().RecordVirtualMouse(ev.X, ev.Y, "", "move")
+	px, py, ok := inj.resolveDisplayCoords(ev.X, ev.Y, ev.DisplayIndex)
+	if !ok {
 		return
 	}
-	idx := ev.DisplayIndex
-	if idx < 0 || idx >= len(displays) {
-		idx = 0
-	}
-	px := int(ev.X * float64(displays[idx].Width))
-	py := int(ev.Y * float64(displays[idx].Height))
 
-	if runtime.GOOS == "linux" && inj.hasXdotool && os.Getenv("DISPLAY") != "" {
+	if runtime.GOOS == "windows" {
+		nativeWinMoveMouse(px, py)
+	} else if runtime.GOOS == "linux" && inj.hasXdotool && os.Getenv("DISPLAY") != "" {
 		_ = exec.Command("xdotool", "mousemove", strconv.Itoa(px), strconv.Itoa(py)).Run()
-	} else if runtime.GOOS == "windows" {
-		ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(%d,%d)`, px, py)
-		_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Start()
 	}
 }
 
 // MouseButton injects mouse click, press, or release events.
 func (inj *Injector) MouseButton(ev protocol.MouseButtonEvent) {
 	inj.captureEngine.Virtual().RecordVirtualMouse(ev.X, ev.Y, ev.Button, ev.Action)
-	_, mode := inj.captureEngine.Displays()
-	if mode != "native" {
+	px, py, ok := inj.resolveDisplayCoords(ev.X, ev.Y, 0)
+	if !ok {
 		return
 	}
+
+	if runtime.GOOS == "windows" {
+		nativeWinMouseButton(px, py, ev.Button, ev.Action)
+		return
+	}
+
 	if runtime.GOOS == "linux" && inj.hasXdotool && os.Getenv("DISPLAY") != "" {
+		_ = exec.Command("xdotool", "mousemove", strconv.Itoa(px), strconv.Itoa(py)).Run()
 		btn := "1"
 		switch ev.Button {
 		case "middle":
@@ -84,6 +96,12 @@ func (inj *Injector) MouseScroll(ev protocol.MouseScrollEvent) {
 	if mode != "native" {
 		return
 	}
+
+	if runtime.GOOS == "windows" {
+		nativeWinMouseScroll(ev.DeltaX, ev.DeltaY)
+		return
+	}
+
 	if runtime.GOOS == "linux" && inj.hasXdotool && os.Getenv("DISPLAY") != "" {
 		btn := "5"
 		if ev.DeltaY < 0 {
@@ -100,6 +118,12 @@ func (inj *Injector) Key(ev protocol.KeyEvent) {
 	if mode != "native" {
 		return
 	}
+
+	if runtime.GOOS == "windows" {
+		nativeWinKey(ev.Key, ev.Action)
+		return
+	}
+
 	if runtime.GOOS == "linux" && inj.hasXdotool && os.Getenv("DISPLAY") != "" && ev.Action != "up" {
 		xkey := mapBrowserKeyToX11(ev.Key)
 		if xkey != "" {
@@ -110,10 +134,12 @@ func (inj *Injector) Key(ev protocol.KeyEvent) {
 	}
 }
 
-// SetClipboard writes text to the host clipboard (and in-memory sync buffer).
+// SetClipboard writes text to the host clipboard using direct Win32 Clipboard API on Windows (no clip.exe popup!).
 func (inj *Injector) SetClipboard(text string) {
 	inj.clipboardBuf = text
-	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") != "" {
+	if runtime.GOOS == "windows" {
+		nativeWinSetClipboard(text)
+	} else if runtime.GOOS == "linux" && os.Getenv("DISPLAY") != "" {
 		if path, err := exec.LookPath("xclip"); err == nil {
 			cmd := exec.Command(path, "-selection", "clipboard")
 			cmd.Stdin = strings.NewReader(text)
@@ -121,10 +147,6 @@ func (inj *Injector) SetClipboard(text string) {
 		}
 	} else if runtime.GOOS == "darwin" {
 		cmd := exec.Command("pbcopy")
-		cmd.Stdin = strings.NewReader(text)
-		_ = cmd.Run()
-	} else if runtime.GOOS == "windows" {
-		cmd := exec.Command("clip")
 		cmd.Stdin = strings.NewReader(text)
 		_ = cmd.Run()
 	}
