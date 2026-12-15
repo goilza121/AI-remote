@@ -208,7 +208,7 @@ func (n *Node) RestartRelayWorker(parentCtx context.Context) {
 
 func (n *Node) relayRegistrationLoop(ctx context.Context, baseRelayURL string) {
 	wsBase := toWebSocketURL(baseRelayURL)
-	regEndpoint := strings.TrimRight(wsBase, "/") + "/relay/register"
+	regEndpoint := buildRelayEndpoint(wsBase, "/relay/register", nil)
 
 	for {
 		if ctx.Err() != nil {
@@ -301,7 +301,7 @@ func (n *Node) runSingleRelayRegistration(ctx context.Context, wsBase string, re
 }
 
 func (n *Node) openOutboundRelayTunnel(wsBase string, token string) {
-	tunnelURL := strings.TrimRight(wsBase, "/") + "/relay/tunnel?token=" + url.QueryEscape(token)
+	tunnelURL := buildRelayEndpoint(wsBase, "/relay/tunnel", map[string]string{"token": token})
 	dialer := websocket.Dialer{HandshakeTimeout: 8 * time.Second}
 	conn, _, err := dialer.Dial(tunnelURL, nil)
 	if err != nil {
@@ -878,7 +878,7 @@ func (n *Node) handleLocalControllerProxy(w http.ResponseWriter, r *http.Request
 		cleanID := auth.CleanID(target)
 		relayURL := strings.TrimSpace(n.authMgr.GetConfig().RelayURL)
 		if modeHint != "wan" && len(cleanID) == 9 && relayURL != "" {
-			wanWS := strings.TrimRight(toWebSocketURL(relayURL), "/") + "/relay/connect?target_id=" + cleanID
+			wanWS := buildRelayEndpoint(toWebSocketURL(relayURL), "/relay/connect", map[string]string{"target_id": cleanID})
 			remoteConn, _, err = dialer.Dial(wanWS, nil)
 			routeLabel = "WAN Relay"
 		}
@@ -943,7 +943,7 @@ func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL str
 		if cfg.RelayURL == "" {
 			return "", "", fmt.Errorf("ยังไม่ได้ตั้งค่า WAN Relay Server URL")
 		}
-		return strings.TrimRight(toWebSocketURL(cfg.RelayURL), "/") + "/relay/connect?target_id=" + cleanID, "WAN Relay", nil
+		return buildRelayEndpoint(toWebSocketURL(cfg.RelayURL), "/relay/connect", map[string]string{"target_id": cleanID}), "WAN Relay", nil
 	}
 
 	if cleanID == auth.CleanID(cfg.DeviceID) {
@@ -956,7 +956,7 @@ func (n *Node) resolveTargetWebSocket(target string, modeHint string) (wsURL str
 	}
 
 	if cfg.RelayURL != "" {
-		return strings.TrimRight(toWebSocketURL(cfg.RelayURL), "/") + "/relay/connect?target_id=" + cleanID, "WAN Relay", nil
+		return buildRelayEndpoint(toWebSocketURL(cfg.RelayURL), "/relay/connect", map[string]string{"target_id": cleanID}), "WAN Relay", nil
 	}
 
 	return "", "", fmt.Errorf("ไม่พบเครื่อง %s ในวง LAN และยังไม่ได้เชื่อมต่อ WAN Relay Server", auth.FormatID(cleanID))
@@ -1080,7 +1080,7 @@ func (n *Node) handleAPIPeers(w http.ResponseWriter, r *http.Request) {
 	if cfg.RelayURL != "" {
 		httpBase := toHTTPURL(cfg.RelayURL)
 		client := &http.Client{Timeout: 2500 * time.Millisecond}
-		resp, err := client.Get(strings.TrimRight(httpBase, "/") + "/relay/peers?exclude=" + selfID)
+		resp, err := client.Get(buildRelayEndpoint(httpBase, "/relay/peers", map[string]string{"exclude": selfID}))
 		if err == nil {
 			var parsed struct {
 				Peers []protocol.PeerBeacon `json:"peers"`
@@ -1260,6 +1260,28 @@ func toHTTPURL(raw string) string {
 		return raw
 	}
 	return "http://" + raw
+}
+
+func buildRelayEndpoint(base string, path string, extraQuery map[string]string) string {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		raw := strings.TrimRight(base, "/") + path
+		if len(extraQuery) > 0 {
+			q := url.Values{}
+			for k, v := range extraQuery {
+				q.Set(k, v)
+			}
+			raw += "?" + q.Encode()
+		}
+		return raw
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	q := u.Query()
+	for k, v := range extraQuery {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func newSessionID() string {

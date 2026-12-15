@@ -52,7 +52,7 @@ func terminateOtherInstances(port int) {
 		// Proto LocalAddr ForeignAddr State PID
 		if len(fields) >= 5 && strings.EqualFold(fields[3], "LISTENING") && strings.HasSuffix(fields[1], portSuffix) {
 			pid, pErr := strconv.Atoi(fields[4])
-			if pErr == nil && pid > 4 && pid != myPID {
+			if pErr == nil && pid > 4 && pid != myPID && isAIRemoteProcess(pid) {
 				killCmd := exec.Command("taskkill", "/F", "/PID", strconv.Itoa(pid))
 				killCmd.SysProcAttr = &syscall.SysProcAttr{
 					HideWindow:    true,
@@ -62,4 +62,25 @@ func terminateOtherInstances(port int) {
 			}
 		}
 	}
+}
+
+// isAIRemoteProcess verifies via tasklist that a PID actually belongs to an AI-Remote executable
+// so we never accidentally terminate an unrelated server or application listening on port 7080.
+func isAIRemoteProcess(pid int) bool {
+	cmd := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindowFlag,
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	line := strings.ToLower(strings.TrimSpace(string(out)))
+	// Expected CSV format: "ai-remote-windows-amd64 (1).exe","1234",...
+	if idx := strings.Index(line, ","); idx > 0 {
+		img := strings.Trim(line[:idx], "\" ")
+		return strings.Contains(img, "ai-remote")
+	}
+	return false
 }

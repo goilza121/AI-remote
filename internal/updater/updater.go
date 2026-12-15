@@ -272,8 +272,16 @@ func (s *Service) Apply(autoRestart bool) (ApplyResult, error) {
 		exePath = resolved
 	}
 
-	// Optional SHA-256 verification if SHA256SUMS.txt exists in the same release
+	// Enforce HTTPS downloads in production (allow http://127.0.0.1 only for unit test mock servers)
+	if !strings.HasPrefix(check.DownloadURL, "https://") && !strings.HasPrefix(s.apiBaseURL, "http://127.0.0.1") && !strings.HasPrefix(s.apiBaseURL, "http://localhost") {
+		return ApplyResult{}, fmt.Errorf("ยกเลิกการอัปเดต: ลิงก์ดาวน์โหลดไม่ได้ใช้ HTTPS (%s)", check.DownloadURL)
+	}
+
+	// Mandatory (fail-closed) SHA-256 verification via SHA256SUMS.txt published in the same GitHub Release
 	expectedHash := s.fetchExpectedSHA256(check.DownloadURL, check.AssetName)
+	if expectedHash == "" {
+		return ApplyResult{}, fmt.Errorf("ไม่พบไฟล์ตรวจสอบความปลอดภัย SHA256SUMS.txt ของ %s บน GitHub Release — ยกเลิกการอัปเดตเพื่อความปลอดภัย", check.AssetName)
+	}
 
 	tmpFile := exePath + ".update.tmp"
 	_ = os.Remove(tmpFile)
@@ -284,7 +292,7 @@ func (s *Service) Apply(autoRestart bool) (ApplyResult, error) {
 		return ApplyResult{}, fmt.Errorf("ดาวน์โหลดไฟล์อัปเดตไม่สำเร็จ: %w", err)
 	}
 
-	if expectedHash != "" && !strings.EqualFold(expectedHash, actualHash) {
+	if !strings.EqualFold(expectedHash, actualHash) {
 		_ = os.Remove(tmpFile)
 		return ApplyResult{}, fmt.Errorf("ตรวจสอบความปลอดภัย SHA-256 ไม่ตรงกัน (คาดหวัง %s แต่ได้ %s)", expectedHash, actualHash)
 	}

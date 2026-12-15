@@ -86,4 +86,9 @@ func TestUpdaterCheckDetectsNewCommitAndReleaseAsset(t *testing.T) {
 	if res2.UpdateAvailable {
 		t.Fatalf("expected UpdateAvailable=false when commit matches latest, got true")
 	}
+
+	// 3. Apply must fail-closed if SHA256SUMS.txt is missing (404) on the release server
+	if _, err := svcOld.Apply(false); err == nil {
+		t.Fatalf("expected Apply to fail-closed when SHA256SUMS.txt is missing, but it succeeded")
+	}
 }

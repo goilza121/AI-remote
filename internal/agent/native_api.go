@@ -99,7 +99,7 @@ func (n *Node) DiscoverPeers() []protocol.PeerBeacon {
 	if cfg.RelayURL != "" {
 		httpBase := toHTTPURL(cfg.RelayURL)
 		client := &http.Client{Timeout: 2500 * time.Millisecond}
-		resp, err := client.Get(strings.TrimRight(httpBase, "/") + "/relay/peers?exclude=" + selfID)
+		resp, err := client.Get(buildRelayEndpoint(httpBase, "/relay/peers", map[string]string{"exclude": selfID}))
 		if err == nil {
 			var parsed struct {
 				Peers []protocol.PeerBeacon `json:"peers"`
@@ -151,7 +151,7 @@ func (n *Node) DialEncryptedRemote(ctx context.Context, target string, modeHint 
 		cleanID := auth.CleanID(target)
 		relayURL := strings.TrimSpace(n.authMgr.GetConfig().RelayURL)
 		if modeHint != "wan" && len(cleanID) == 9 && relayURL != "" {
-			wanWS := strings.TrimRight(toWebSocketURL(relayURL), "/") + "/relay/connect?target_id=" + cleanID
+			wanWS := buildRelayEndpoint(toWebSocketURL(relayURL), "/relay/connect", map[string]string{"target_id": cleanID})
 			rawConn, _, err = dialer.DialContext(ctx, wanWS, nil)
 			routeLabel = "WAN Relay"
 			remoteWSURL = wanWS

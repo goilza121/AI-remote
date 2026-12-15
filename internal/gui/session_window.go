@@ -47,11 +47,15 @@ type remoteScreenWidget struct {
 	onKey        func(keyName string, action string)
 	onFocusClick func()
 	lastMove     time.Time
+	ctrlHeld     bool
+	altHeld      bool
+	superHeld    bool
 }
 
 var (
 	_ desktop.Hoverable      = (*remoteScreenWidget)(nil)
 	_ desktop.Mouseable      = (*remoteScreenWidget)(nil)
+	_ desktop.Keyable        = (*remoteScreenWidget)(nil)
 	_ fyne.Focusable         = (*remoteScreenWidget)(nil)
 	_ fyne.Scrollable        = (*remoteScreenWidget)(nil)
 	_ fyne.Tappable          = (*remoteScreenWidget)(nil)
@@ -223,10 +227,69 @@ func (w *remoteScreenWidget) Scrolled(ev *fyne.ScrollEvent) {
 }
 
 func (w *remoteScreenWidget) FocusGained() {}
-func (w *remoteScreenWidget) FocusLost()   {}
+func (w *remoteScreenWidget) FocusLost() {
+	if w.onKey == nil {
+		return
+	}
+	if w.ctrlHeld {
+		w.ctrlHeld = false
+		w.onKey("ControlLeft", "up")
+	}
+	if w.altHeld {
+		w.altHeld = false
+		w.onKey("AltLeft", "up")
+	}
+	if w.superHeld {
+		w.superHeld = false
+		w.onKey("SuperLeft", "up")
+	}
+}
+
+func (w *remoteScreenWidget) KeyDown(ev *fyne.KeyEvent) {
+	if w.onKey == nil || ev == nil {
+		return
+	}
+	if mod := mapFyneModifier(ev.Name); mod != "" {
+		switch mod {
+		case "ControlLeft", "ControlRight":
+			w.ctrlHeld = true
+		case "AltLeft", "AltRight":
+			w.altHeld = true
+		case "SuperLeft", "SuperRight":
+			w.superHeld = true
+		}
+		w.onKey(mod, "down-hold")
+		return
+	}
+	// When Ctrl/Alt/Super is held, forward single ASCII key combos (e.g. Ctrl+C, Ctrl+V, Win+R)
+	if (w.ctrlHeld || w.altHeld || w.superHeld) && len(ev.Name) == 1 {
+		w.onKey(string(ev.Name), "down-hold")
+	}
+}
+
+func (w *remoteScreenWidget) KeyUp(ev *fyne.KeyEvent) {
+	if w.onKey == nil || ev == nil {
+		return
+	}
+	if mod := mapFyneModifier(ev.Name); mod != "" {
+		switch mod {
+		case "ControlLeft", "ControlRight":
+			w.ctrlHeld = false
+		case "AltLeft", "AltRight":
+			w.altHeld = false
+		case "SuperLeft", "SuperRight":
+			w.superHeld = false
+		}
+		w.onKey(mod, "up")
+		return
+	}
+	if (w.ctrlHeld || w.altHeld || w.superHeld) && len(ev.Name) == 1 {
+		w.onKey(string(ev.Name), "up")
+	}
+}
 
 func (w *remoteScreenWidget) TypedRune(r rune) {
-	if w.onKey != nil {
+	if w.onKey != nil && !w.ctrlHeld && !w.altHeld && !w.superHeld {
 		w.onKey(string(r), "down")
 	}
 }
@@ -252,6 +315,29 @@ func mapFyneBtn(b desktop.MouseButton) string {
 	}
 }
 
+func mapFyneModifier(k fyne.KeyName) string {
+	switch k {
+	case desktop.KeyControlLeft:
+		return "ControlLeft"
+	case desktop.KeyControlRight:
+		return "ControlRight"
+	case desktop.KeyShiftLeft:
+		return "ShiftLeft"
+	case desktop.KeyShiftRight:
+		return "ShiftRight"
+	case desktop.KeyAltLeft:
+		return "AltLeft"
+	case desktop.KeyAltRight:
+		return "AltRight"
+	case desktop.KeySuperLeft:
+		return "SuperLeft"
+	case desktop.KeySuperRight:
+		return "SuperRight"
+	default:
+		return ""
+	}
+}
+
 func mapFyneKey(k fyne.KeyName) string {
 	switch k {
 	case fyne.KeyReturn, fyne.KeyEnter:
@@ -262,6 +348,8 @@ func mapFyneKey(k fyne.KeyName) string {
 		return "Tab"
 	case fyne.KeyEscape:
 		return "Escape"
+	case fyne.KeySpace:
+		return "Space"
 	case fyne.KeyUp:
 		return "ArrowUp"
 	case fyne.KeyDown:
@@ -270,6 +358,8 @@ func mapFyneKey(k fyne.KeyName) string {
 		return "ArrowLeft"
 	case fyne.KeyRight:
 		return "ArrowRight"
+	case fyne.KeyInsert:
+		return "Insert"
 	case fyne.KeyDelete:
 		return "Delete"
 	case fyne.KeyHome:
@@ -280,6 +370,30 @@ func mapFyneKey(k fyne.KeyName) string {
 		return "PageUp"
 	case fyne.KeyPageDown:
 		return "PageDown"
+	case fyne.KeyF1:
+		return "F1"
+	case fyne.KeyF2:
+		return "F2"
+	case fyne.KeyF3:
+		return "F3"
+	case fyne.KeyF4:
+		return "F4"
+	case fyne.KeyF5:
+		return "F5"
+	case fyne.KeyF6:
+		return "F6"
+	case fyne.KeyF7:
+		return "F7"
+	case fyne.KeyF8:
+		return "F8"
+	case fyne.KeyF9:
+		return "F9"
+	case fyne.KeyF10:
+		return "F10"
+	case fyne.KeyF11:
+		return "F11"
+	case fyne.KeyF12:
+		return "F12"
 	default:
 		return ""
 	}

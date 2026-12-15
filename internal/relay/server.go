@@ -2,11 +2,13 @@ package relay
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,9 +40,10 @@ type pendingTunnel struct {
 
 // Server provides WAN device registration, peer lookup, and zero-config WebSocket tunnel bridging across NAT/firewalls.
 type Server struct {
-	mu      sync.RWMutex
-	hosts   map[string]*registeredHost
-	tunnels map[string]*pendingTunnel
+	mu        sync.RWMutex
+	authToken string
+	hosts     map[string]*registeredHost
+	tunnels   map[string]*pendingTunnel
 }
 
 // NewServer initializes a new WAN Signaling & Relay server.
@@ -51,6 +54,30 @@ func NewServer() *Server {
 	}
 	go s.cleanupExpiredTunnels()
 	return s
+}
+
+// SetAuthToken configures an optional shared access token required on all relay endpoints (X-Relay-Token header or ?auth= query).
+func (s *Server) SetAuthToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authToken = strings.TrimSpace(token)
+}
+
+func (s *Server) authorizeRequest(r *http.Request) bool {
+	s.mu.RLock()
+	expected := s.authToken
+	s.mu.RUnlock()
+	if expected == "" {
+		return true
+	}
+	cand := strings.TrimSpace(r.Header.Get("X-Relay-Token"))
+	if cand == "" {
+		cand = strings.TrimSpace(r.URL.Query().Get("auth"))
+	}
+	if cand == "" {
+		cand = strings.TrimSpace(r.URL.Query().Get("relay_token"))
+	}
+	return len(cand) == len(expected) && subtle.ConstantTimeCompare([]byte(cand), []byte(expected)) == 1
 }
 
 func (s *Server) cleanupExpiredTunnels() {
@@ -77,7 +104,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/relay/peers", s.handleListPeers)
 }
 
-// OnlinePeers returns a list of hosts currently registered on this relay server.
+// OnlinePeers returns a list of hosts currently registered on this relay server (with internal LocalIPs stripped).
 func (s *Server) OnlinePeers(excludeID string) []protocol.PeerBeacon {
 	cleanExclude := auth.CleanID(excludeID)
 	s.mu.RLock()
@@ -90,6 +117,7 @@ func (s *Server) OnlinePeers(excludeID string) []protocol.PeerBeacon {
 		}
 		p := h.info
 		p.Source = "wan"
+		p.LocalIPs = nil // Do not leak internal LAN IP topology over WAN peer listing
 		list = append(list, p)
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -99,6 +127,10 @@ func (s *Server) OnlinePeers(excludeID string) []protocol.PeerBeacon {
 }
 
 func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeRequest(r) {
+		http.Error(w, "401 Unauthorized: Invalid or missing relay token", http.StatusUnauthorized)
+		return
+	}
 	exclude := r.URL.Query().Get("exclude")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -107,6 +139,10 @@ func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHostRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeRequest(r) {
+		http.Error(w, "401 Unauthorized: Invalid or missing relay token", http.StatusUnauthorized)
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -192,6 +228,10 @@ func (s *Server) handleHostRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleControllerConnect(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeRequest(r) {
+		http.Error(w, "401 Unauthorized: Invalid or missing relay token", http.StatusUnauthorized)
+		return
+	}
 	targetID := auth.CleanID(r.URL.Query().Get("target_id"))
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -262,6 +302,10 @@ func (s *Server) handleControllerConnect(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleHostTunnel(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeRequest(r) {
+		http.Error(w, "401 Unauthorized: Invalid or missing relay token", http.StatusUnauthorized)
+		return
+	}
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		http.Error(w, "missing token", http.StatusBadRequest)

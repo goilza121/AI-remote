@@ -104,17 +104,27 @@ func nativeWinKey(key, action string) {
 	if action == "up" {
 		if vk := mapKeyToWinVK(key); vk != 0 {
 			_, _, _ = procKeybdEvent.Call(uintptr(vk), 0, keyEventKeyUp, 0)
+		} else if vk := mapASCIIHotkeyToVK(key); vk != 0 {
+			_, _, _ = procKeybdEvent.Call(uintptr(vk), 0, keyEventKeyUp, 0)
 		}
 		return
 	}
 
-	// Special keys (Enter, Backspace, Arrows, Escape, Tab, Delete, etc.)
+	// Special keys, modifiers (Ctrl/Alt/Shift/Win), and F1-F12
 	if vk := mapKeyToWinVK(key); vk != 0 {
 		_, _, _ = procKeybdEvent.Call(uintptr(vk), 0, 0, 0)
 		if action != "down-hold" {
 			_, _, _ = procKeybdEvent.Call(uintptr(vk), 0, keyEventKeyUp, 0)
 		}
 		return
+	}
+
+	// Modifier combo hotkey (e.g. Ctrl+C / Ctrl+V / Win+R sent with action="down-hold")
+	if action == "down-hold" {
+		if vk := mapASCIIHotkeyToVK(key); vk != 0 {
+			_, _, _ = procKeybdEvent.Call(uintptr(vk), 0, 0, 0)
+			return
+		}
 	}
 
 	// Printable Unicode characters (supports both English & Thai characters directly!)
@@ -168,6 +178,23 @@ func nativeWinSetClipboard(text string) {
 	_, _, _ = procSetClipboardData.Call(cfUnicodeText, hMem)
 }
 
+func mapASCIIHotkeyToVK(key string) uint16 {
+	if len(key) != 1 {
+		return 0
+	}
+	c := key[0]
+	if c >= 'a' && c <= 'z' {
+		return uint16(c - 'a' + 'A') // 0x41..0x5A
+	}
+	if c >= 'A' && c <= 'Z' {
+		return uint16(c)
+	}
+	if c >= '0' && c <= '9' {
+		return uint16(c) // 0x30..0x39
+	}
+	return 0
+}
+
 func mapKeyToWinVK(key string) uint16 {
 	switch key {
 	case "Enter":
@@ -196,8 +223,54 @@ func mapKeyToWinVK(key string) uint16 {
 		return 0x27
 	case "ArrowDown":
 		return 0x28
+	case "PrintScreen":
+		return 0x2C // VK_SNAPSHOT
+	case "Insert":
+		return 0x2D // VK_INSERT
 	case "Delete":
-		return 0x2E
+		return 0x2E // VK_DELETE
+	case "CapsLock":
+		return 0x14 // VK_CAPITAL
+	case "Shift", "ShiftLeft":
+		return 0xA0 // VK_LSHIFT
+	case "ShiftRight":
+		return 0xA1 // VK_RSHIFT
+	case "Control", "Ctrl", "ControlLeft":
+		return 0xA2 // VK_LCONTROL
+	case "ControlRight":
+		return 0xA3 // VK_RCONTROL
+	case "Alt", "AltLeft":
+		return 0xA4 // VK_LMENU
+	case "AltRight":
+		return 0xA5 // VK_RMENU
+	case "Meta", "Super", "Win", "SuperLeft":
+		return 0x5B // VK_LWIN
+	case "SuperRight":
+		return 0x5C // VK_RWIN
+	case "F1":
+		return 0x70
+	case "F2":
+		return 0x71
+	case "F3":
+		return 0x72
+	case "F4":
+		return 0x73
+	case "F5":
+		return 0x74
+	case "F6":
+		return 0x75
+	case "F7":
+		return 0x76
+	case "F8":
+		return 0x77
+	case "F9":
+		return 0x78
+	case "F10":
+		return 0x79
+	case "F11":
+		return 0x7A
+	case "F12":
+		return 0x7B
 	default:
 		return 0
 	}

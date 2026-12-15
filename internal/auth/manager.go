@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	MaxFailedPINAttempts = 5
-	LockoutDuration      = 5 * time.Minute
-	pbkdfIterations      = 120000
+	MaxFailedPINAttempts       = 5
+	MaxGlobalFailedPINAttempts = 10
+	LockoutDuration            = 5 * time.Minute
+	pbkdfIterations            = 120000
 )
 
 // AuditRecord logs every incoming and outgoing remote session event.
@@ -57,12 +58,14 @@ type failTracker struct {
 
 // Manager manages device identity, PIN rotation, iterated password hashing, brute-force protection, and audit logs.
 type Manager struct {
-	mu          sync.RWMutex
-	cfgPath     string
-	cfg         Config
-	auditLogs   []AuditRecord
-	rateTrack   map[string]*failTracker
-	localUITok  string
+	mu                sync.RWMutex
+	cfgPath           string
+	cfg               Config
+	auditLogs         []AuditRecord
+	rateTrack         map[string]*failTracker
+	globalFails       int
+	globalLockedUntil time.Time
+	localUITok        string
 }
 
 // LoadOrCreate loads identity config from disk or initializes a fresh 9-digit Device ID and 6-digit PIN.
@@ -117,10 +120,11 @@ func LoadOrCreate(configDir string, defaultRelayURL string) (*Manager, error) {
 		changed = true
 	}
 	if !existed {
+		m.cfg.AutoRotatePIN = true
 		m.cfg.Permissions = protocol.PermConfig{
 			AllowControl:   true,
 			AllowFiles:     true,
-			AllowTerminal:  true,
+			AllowTerminal:  false, // Disabled by default for least-privilege security; user can opt-in via Settings
 			AllowClipboard: true,
 		}
 		changed = true
@@ -192,17 +196,27 @@ func (m *Manager) UpdateSettings(alias string, relayURL string, perms protocol.P
 	return m.saveLocked()
 }
 
-// CheckBruteForceLock returns (locked, remainingSeconds) for a given source IP or controller identifier.
+// CheckBruteForceLock returns (locked, remainingSeconds) for a given source IP, controller ID, or host-wide global lock.
 func (m *Manager) CheckBruteForceLock(actorKey string) (bool, int) {
 	key := normalizeActorKey(actorKey)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	now := time.Now()
+	// Check host-wide global lock first (defeats WAN attackers who randomize ControllerID on every attempt)
+	if m.globalLockedUntil.After(now) {
+		rem := int(m.globalLockedUntil.Sub(now).Seconds()) + 1
+		return true, rem
+	}
+	if !m.globalLockedUntil.IsZero() && now.After(m.globalLockedUntil) {
+		m.globalFails = 0
+		m.globalLockedUntil = time.Time{}
+	}
+
 	tr, ok := m.rateTrack[key]
 	if !ok {
 		return false, 0
 	}
-	now := time.Now()
 	if tr.lockedUntil.After(now) {
 		rem := int(tr.lockedUntil.Sub(now).Seconds()) + 1
 		return true, rem
@@ -213,7 +227,8 @@ func (m *Manager) CheckBruteForceLock(actorKey string) (bool, int) {
 	return false, 0
 }
 
-// VerifySecretWithRateLimit enforces anti-brute-force lockout (5 failures -> 5 min ban) and constant-time secret matching.
+// VerifySecretWithRateLimit enforces per-actor (5 failures -> 5 min ban) AND host-wide global (10 failures -> 5 min ban)
+// anti-brute-force lockout plus constant-time secret matching.
 // Returns (accepted, usedPermanentPass, remainingLockSeconds).
 func (m *Manager) VerifySecretWithRateLimit(actorKey string, candidate string) (bool, bool, int) {
 	if locked, rem := m.CheckBruteForceLock(actorKey); locked {
@@ -241,7 +256,19 @@ func (m *Manager) VerifySecretWithRateLimit(actorKey string, candidate string) (
 	key := normalizeActorKey(actorKey)
 	if matchedPIN || matchedPerm {
 		delete(m.rateTrack, key)
+		m.globalFails = 0
+		m.globalLockedUntil = time.Time{}
 		return true, matchedPerm, 0
+	}
+
+	// Prevent unbounded map growth under distributed spray attacks
+	if len(m.rateTrack) > 1000 {
+		now := time.Now()
+		for k, v := range m.rateTrack {
+			if !v.lockedUntil.After(now) {
+				delete(m.rateTrack, k)
+			}
+		}
 	}
 
 	tr, exists := m.rateTrack[key]
@@ -250,6 +277,12 @@ func (m *Manager) VerifySecretWithRateLimit(actorKey string, candidate string) (
 		m.rateTrack[key] = tr
 	}
 	tr.failures++
+	m.globalFails++
+
+	if m.globalFails >= MaxGlobalFailedPINAttempts {
+		m.globalLockedUntil = time.Now().Add(LockoutDuration)
+		return false, false, int(LockoutDuration.Seconds())
+	}
 	if tr.failures >= MaxFailedPINAttempts {
 		tr.lockedUntil = time.Now().Add(LockoutDuration)
 		return false, false, int(LockoutDuration.Seconds())
