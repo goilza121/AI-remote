@@ -1,12 +1,8 @@
 package gui
 
 import (
-	"bytes"
 	_ "embed"
-	"image"
 	"image/color"
-	"image/png"
-	"sync"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/theme"
@@ -18,11 +14,13 @@ var fontRegularTTF []byte
 //go:embed assets/AIRemoteSans-Bold.ttf
 var fontBoldTTF []byte
 
+//go:embed assets/app_icon.png
+var appIconPNG []byte
+
 var (
 	resRegular = fyne.NewStaticResource("AIRemoteSans-Regular.ttf", fontRegularTTF)
 	resBold    = fyne.NewStaticResource("AIRemoteSans-Bold.ttf", fontBoldTTF)
-	iconOnce   sync.Once
-	appIconRes fyne.Resource
+	appIconRes = fyne.NewStaticResource("ai-remote-icon.png", appIconPNG)
 )
 
 // AIRemoteTheme provides an AnyDesk/RustDesk-inspired clean dark slate & cyan native desktop theme with embedded Thai typography.
@@ -97,55 +95,8 @@ func (t *AIRemoteTheme) Size(name fyne.ThemeSizeName) float32 {
 	}
 }
 
-// AppIcon generates a crisp 64x64 PNG application & system-tray icon in memory.
+// AppIcon returns the embedded 256x256 PNG application & system-tray icon.
 func AppIcon() fyne.Resource {
-	iconOnce.Do(func() {
-		const sz = 64
-		img := image.NewNRGBA(image.Rect(0, 0, sz, sz))
-
-		bg := color.NRGBA{R: 14, G: 165, B: 233, A: 255}
-		inner := color.NRGBA{R: 15, G: 23, B: 36, A: 255}
-		white := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
-		emerald := color.NRGBA{R: 52, G: 211, B: 153, A: 255}
-
-		for y := 4; y < sz-4; y++ {
-			for x := 4; x < sz-4; x++ {
-				img.SetNRGBA(x, y, bg)
-			}
-		}
-		// Monitor screen inner frame
-		for y := 12; y < 44; y++ {
-			for x := 10; x < 54; x++ {
-				img.SetNRGBA(x, y, inner)
-			}
-		}
-		// Monitor stand
-		for y := 44; y < 52; y++ {
-			for x := 28; x < 36; x++ {
-				img.SetNRGBA(x, y, inner)
-			}
-		}
-		for y := 51; y < 55; y++ {
-			for x := 20; x < 44; x++ {
-				img.SetNRGBA(x, y, inner)
-			}
-		}
-		// Checkmark / connection bolt inside monitor
-		for i := 0; i < 8; i++ {
-			for t := -2; t <= 2; t++ {
-				img.SetNRGBA(20+i, 28+i+t, white)
-			}
-		}
-		for i := 0; i < 16; i++ {
-			for t := -2; t <= 2; t++ {
-				img.SetNRGBA(27+i, 35-i+t, emerald)
-			}
-		}
-
-		var buf bytes.Buffer
-		_ = png.Encode(&buf, img)
-		appIconRes = fyne.NewStaticResource("ai-remote-icon.png", buf.Bytes())
-	})
 	return appIconRes
 }
 

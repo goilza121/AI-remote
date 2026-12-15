@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.4.0}"
+VERSION="${VERSION:-0.4.1}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
 COMMIT_SHA="${COMMIT_SHA:-$(git -C "${ROOT_DIR}" rev-parse --short=7 HEAD 2>/dev/null || echo "dev")}"
@@ -21,6 +21,7 @@ DEB_STAGE="${DIST_DIR}/deb_stage/ai-remote_${VERSION}_amd64"
 mkdir -p "${DEB_STAGE}/DEBIAN"
 mkdir -p "${DEB_STAGE}/usr/bin"
 mkdir -p "${DEB_STAGE}/usr/share/applications"
+mkdir -p "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps"
 mkdir -p "${DEB_STAGE}/usr/lib/systemd/user"
 
 cp "${DIST_DIR}/ai-remote-linux-amd64" "${DEB_STAGE}/usr/bin/ai-remote"
@@ -28,6 +29,7 @@ cp "${DIST_DIR}/ai-remote-relay-linux-amd64" "${DEB_STAGE}/usr/bin/ai-remote-rel
 chmod 0755 "${DEB_STAGE}/usr/bin/ai-remote" "${DEB_STAGE}/usr/bin/ai-remote-relay"
 
 cp "${ROOT_DIR}/installers/linux/ai-remote.desktop" "${DEB_STAGE}/usr/share/applications/ai-remote.desktop"
+cp "${ROOT_DIR}/internal/gui/assets/app_icon.png" "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps/ai-remote.png"
 cp "${ROOT_DIR}/installers/linux/ai-remote.service" "${DEB_STAGE}/usr/lib/systemd/user/ai-remote.service"
 
 cat > "${DEB_STAGE}/DEBIAN/control" <<EOF
@@ -50,6 +52,7 @@ rm -rf "${DIST_DIR}/deb_stage"
 echo "==> [3/3] Building Windows x64 Pure Native Desktop GUI (.exe without console window)..."
 WIN_STAGE="${DIST_DIR}/win_stage/AI-Remote-Windows-x64"
 mkdir -p "${WIN_STAGE}"
+x86_64-w64-mingw32-windres -i "${ROOT_DIR}/cmd/ai-remote/app.rc" -O coff -o "${ROOT_DIR}/cmd/ai-remote/resource_windows_amd64.syso"
 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc GOOS=windows GOARCH=amd64 \
   go build -ldflags="${COMMON_LDFLAGS} -H=windowsgui" -o "${WIN_STAGE}/ai-remote.exe" ./cmd/ai-remote
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \

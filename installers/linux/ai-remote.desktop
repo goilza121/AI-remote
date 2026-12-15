@@ -3,6 +3,7 @@ Name=AI-Remote
 GenericName=Remote Desktop & Control
 Comment=Unified Remote Desktop Host & Controller (LAN & WAN)
 Exec=/usr/bin/ai-remote
+Icon=ai-remote
 Terminal=false
 Type=Application
 Categories=Network;RemoteAccess;Utility;
