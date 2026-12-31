@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	Version = "0.4.2"
+	Version = "0.4.3"
 	Commit  = "dev"
 )
 

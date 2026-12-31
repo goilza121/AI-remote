@@ -564,8 +564,8 @@ func (n *Node) serveHostSession(rawConn *websocket.Conn, remoteAddr string, tran
 	streamCfg := protocol.ScreenConfig{
 		DisplayIndex: 0,
 		FPS:          defaultFPS,
-		Quality:      70,
-		MaxWidth:     1600,
+		Quality:      80,
+		MaxWidth:     1920,
 		Paused:       false,
 	}
 

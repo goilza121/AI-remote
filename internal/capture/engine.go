@@ -195,7 +195,7 @@ func (e *Engine) CaptureRawRGBA(displayIdx int, maxWidth int) (*image.RGBA, erro
 	if maxWidth > 0 && w > maxWidth && maxWidth >= 320 {
 		newW := maxWidth
 		newH := (h * maxWidth) / w
-		e.scaleBuf = resizeNearestReuse(img, e.scaleBuf, newW, newH)
+		e.scaleBuf = resizeBilinearReuse(img, e.scaleBuf, newW, newH)
 		return e.scaleBuf, nil
 	}
 	return img, nil
@@ -230,12 +230,41 @@ func safeCaptureDisplay(idx int, reuse *image.RGBA) (img *image.RGBA, err error)
 	return fastOSCaptureDisplay(idx, reuse)
 }
 
-func resizeNearestReuse(src *image.RGBA, dst *image.RGBA, dstW, dstH int) *image.RGBA {
+// resizeBilinearReuse performs fast fixed-point (8-bit weight) multi-core bilinear downscaling
+// so desktop text and thin UI strokes stay crisp without nearest-neighbor stair-stepping.
+func resizeBilinearReuse(src *image.RGBA, dst *image.RGBA, dstW, dstH int) *image.RGBA {
 	if dst == nil || dst.Bounds().Dx() != dstW || dst.Bounds().Dy() != dstH {
 		dst = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	}
 	srcB := src.Bounds()
 	srcW, srcH := srcB.Dx(), srcB.Dy()
+	if srcW <= 1 || srcH <= 1 || dstW <= 0 || dstH <= 0 {
+		return dst
+	}
+
+	// Precompute X source indices and 8-bit interpolation weights once per frame
+	x0Arr := make([]int, dstW)
+	x1Arr := make([]int, dstW)
+	wxArr := make([]uint32, dstW)
+	xScaleFP := uint64((srcW-1)<<16) / uint64(maxInt(dstW-1, 1))
+	for x := 0; x < dstW; x++ {
+		fp := uint64(x) * xScaleFP
+		ix := int(fp >> 16)
+		wx := uint32((fp >> 8) & 0xFF)
+		ix1 := ix + 1
+		if ix1 >= srcW {
+			ix1 = srcW - 1
+		}
+		x0Arr[x] = ix * 4
+		x1Arr[x] = ix1 * 4
+		wxArr[x] = wx
+	}
+
+	yScaleFP := uint64((srcH-1)<<16) / uint64(maxInt(dstH-1, 1))
+	srcPix := src.Pix
+	dstPix := dst.Pix
+	srcStride := src.Stride
+	dstStride := dst.Stride
 
 	workers := runtime.NumCPU()
 	if workers > 4 {
@@ -246,14 +275,36 @@ func resizeNearestReuse(src *image.RGBA, dst *image.RGBA, dstW, dstH int) *image
 
 	resizeRows := func(yStart, yEnd int) {
 		for y := yStart; y < yEnd; y++ {
-			sy := srcB.Min.Y + (y*srcH)/dstH
-			srcRowOffset := (sy - src.Rect.Min.Y) * src.Stride
-			dstRowOffset := y * dst.Stride
+			yfp := uint64(y) * yScaleFP
+			iy := int(yfp >> 16)
+			wy := uint32((yfp >> 8) & 0xFF)
+			invWy := 256 - wy
+			iy1 := iy + 1
+			if iy1 >= srcH {
+				iy1 = srcH - 1
+			}
+			row0 := iy * srcStride
+			row1 := iy1 * srcStride
+			dstRow := y * dstStride
+
 			for x := 0; x < dstW; x++ {
-				sx := srcB.Min.X + (x*srcW)/dstW
-				si := srcRowOffset + (sx-src.Rect.Min.X)*4
-				di := dstRowOffset + x*4
-				copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+				wx := wxArr[x]
+				invWx := 256 - wx
+				w00 := invWx * invWy
+				w10 := wx * invWy
+				w01 := invWx * wy
+				w11 := wx * wy
+
+				i00 := row0 + x0Arr[x]
+				i10 := row0 + x1Arr[x]
+				i01 := row1 + x0Arr[x]
+				i11 := row1 + x1Arr[x]
+
+				di := dstRow + x*4
+				dstPix[di] = uint8((uint32(srcPix[i00])*w00 + uint32(srcPix[i10])*w10 + uint32(srcPix[i01])*w01 + uint32(srcPix[i11])*w11) >> 16)
+				dstPix[di+1] = uint8((uint32(srcPix[i00+1])*w00 + uint32(srcPix[i10+1])*w10 + uint32(srcPix[i01+1])*w01 + uint32(srcPix[i11+1])*w11) >> 16)
+				dstPix[di+2] = uint8((uint32(srcPix[i00+2])*w00 + uint32(srcPix[i10+2])*w10 + uint32(srcPix[i01+2])*w01 + uint32(srcPix[i11+2])*w11) >> 16)
+				dstPix[di+3] = 255
 			}
 		}
 	}
@@ -282,6 +333,13 @@ func resizeNearestReuse(src *image.RGBA, dst *image.RGBA, dstW, dstH int) *image
 	}
 	wg.Wait()
 	return dst
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // renderVirtualDesktop draws a crisp, responsive interactive desktop surface when no X11/Wayland/Win32 monitor is attached.

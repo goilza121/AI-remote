@@ -67,7 +67,7 @@ func newRemoteScreenWidget() *remoteScreenWidget {
 	back := image.NewRGBA(image.Rect(0, 0, 1280, 720))
 	cImg := canvas.NewImageFromImage(front)
 	cImg.FillMode = canvas.ImageFillContain
-	cImg.ScaleMode = canvas.ImageScaleFastest
+	cImg.ScaleMode = canvas.ImageScaleSmooth
 
 	w := &remoteScreenWidget{
 		img:      cImg,
@@ -562,16 +562,16 @@ func (sw *RemoteSessionWindow) buildUI() {
 	var presets []streamPreset
 	if capable60 {
 		presets = []streamPreset{
-			{label: "อัตโนมัติตามสเปก (60 FPS)", fps: 60, qual: 68, maxW: 1600},
-			{label: "ลื่นพิเศษคมชัดสูง (60 FPS / Full HD)", fps: 60, qual: 82, maxW: 1920},
-			{label: "สมดุล (30 FPS)", fps: 30, qual: 72, maxW: 1600},
-			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 52, maxW: 1152},
+			{label: "อัตโนมัติตามสเปก (60 FPS / Full HD)", fps: 60, qual: 80, maxW: 1920},
+			{label: "คมชัดสูงสุด (60 FPS / Native 92%)", fps: 60, qual: 92, maxW: 0},
+			{label: "สมดุล (30 FPS / Full HD)", fps: 30, qual: 82, maxW: 1920},
+			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 62, maxW: 1280},
 		}
 	} else {
 		presets = []streamPreset{
-			{label: "อัตโนมัติตามสเปก (30 FPS)", fps: 30, qual: 68, maxW: 1440},
-			{label: "คมชัดมาตรฐาน (30 FPS / HQ)", fps: 30, qual: 80, maxW: 1600},
-			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 52, maxW: 1152},
+			{label: "อัตโนมัติตามสเปก (30 FPS / Full HD)", fps: 30, qual: 80, maxW: 1920},
+			{label: "คมชัดสูงสุด (30 FPS / Native 90%)", fps: 30, qual: 90, maxW: 0},
+			{label: "ประหยัดเน็ต (15 FPS)", fps: 15, qual: 62, maxW: 1280},
 		}
 	}
 
